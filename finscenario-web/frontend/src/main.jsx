@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ArticleNotes, useArticleNotes } from './article-notes.jsx';
 import './style.css';
 
 const pages = { home: '홈', issues: '기사 탐색', me: '내 학습' };
@@ -124,7 +125,7 @@ function Learning({ data, activity }) {
   </>;
 }
 
-function Chat({ id, selection, useSelection, draftSelection, clearSelection, inputRef, pastedText, onAnswered }) {
+function Chat({ id, selection, useSelection, draftSelection, clearSelection, inputRef, pastedText, onAnswered, visible }) {
   const [question, setQuestion] = useState('');
   const [history, setHistory] = useState([]);
   const [pending, setPending] = useState('');
@@ -134,7 +135,7 @@ function Chat({ id, selection, useSelection, draftSelection, clearSelection, inp
   useEffect(() => () => controller.current?.abort(), []);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [history, pending]);
+  }, [history, pending, visible]);
   useEffect(() => {
     if (draftSelection) setQuestion(previous => previous || '선택한 문장이 무슨 뜻인가요?');
   }, [draftSelection]);
@@ -167,7 +168,7 @@ function Chat({ id, selection, useSelection, draftSelection, clearSelection, inp
     }
   }
 
-  return <aside className="card reader-chat" aria-labelledby="reader-chat-title">
+  return <section className="reader-chat" id="article-chat-panel" aria-labelledby="reader-chat-title" hidden={!visible}>
     <div className="chat-heading">
       <span className="chat-icon" aria-hidden="true">?</span>
       <div><h2 id="reader-chat-title">뉴스 안경</h2>
@@ -196,7 +197,7 @@ function Chat({ id, selection, useSelection, draftSelection, clearSelection, inp
       </label>
       <button type="submit" className="primary" disabled={Boolean(pending) || !question.trim()}>질문 보내기 <span aria-hidden="true">↑</span></button>
     </form>
-  </aside>;
+  </section>;
 }
 
 function ReadingReport({ id, questions }) {
@@ -260,6 +261,10 @@ function Article({ id, activity, changeActivity }) {
   const [pastedText, setPastedText] = useState('');
   const [pasteDraft, setPasteDraft] = useState('');
   const [questions, setQuestions] = useState([]);
+  const [readerTool, setReaderTool] = useState('chat');
+  const memo = useArticleNotes(id);
+  const { automatic, addQuote } = memo;
+  const drag = useRef(null);
   const articleText = useRef(null);
   const input = useRef(null);
   const readRecorded = useRef(false);
@@ -284,12 +289,42 @@ function Article({ id, activity, changeActivity }) {
     function recordSelection() {
       const selected = document.getSelection();
       if (selected?.rangeCount && articleText.current?.contains(selected.getRangeAt(0).commonAncestorContainer)) {
-        setSelection(selected.toString().trim().slice(0, 1000));
+        setSelection(selected.toString().trim());
+      } else if (selected && !selected.isCollapsed) {
+        setSelection('');
       }
     }
     document.addEventListener('selectionchange', recordSelection);
     return () => document.removeEventListener('selectionchange', recordSelection);
   }, []);
+
+  useEffect(() => {
+    if (readerTool !== 'notes' || !automatic) return;
+    let frame;
+    function finish(event) {
+      const start = drag.current;
+      drag.current = null;
+      if (!start || event.pointerId !== start.id || Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const selected = document.getSelection();
+        if (selected?.rangeCount && !selected.isCollapsed && articleText.current?.contains(selected.getRangeAt(0).commonAncestorContainer)) {
+          addQuote(selected.toString());
+        }
+      });
+    }
+    function cancel() {
+      drag.current = null;
+      cancelAnimationFrame(frame);
+    }
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', cancel);
+    return () => {
+      cancel();
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', cancel);
+    };
+  }, [readerTool, automatic, addQuote]);
 
   async function toggleSave() {
     setSaving(true);
@@ -300,9 +335,17 @@ function Article({ id, activity, changeActivity }) {
   }
 
   function useSelection() {
-    setDraftSelection(selection);
+    setDraftSelection(selection.slice(0, 1000));
     setSelection('');
     input.current?.focus({ preventScroll: matchMedia('(min-width: 901px)').matches });
+  }
+
+  function jumpToTool(tool) {
+    setReaderTool(tool);
+    requestAnimationFrame(() => {
+      if (tool === 'chat') input.current?.focus();
+      else document.getElementById('reader-notes-title')?.focus();
+    });
   }
 
   if (!article) return error ? <p role="alert">{error}</p> : <p role="status">기사를 불러오는 중입니다.</p>;
@@ -312,10 +355,11 @@ function Article({ id, activity, changeActivity }) {
     : context ? '매체에서 제공한 기사 소개' : '기사 원문';
   return <div className="reader">
     <nav className="reader-nav" aria-label="기사 이동">
-      <a href="#/home">← 뉴스 목록</a><a href="#reader-chat-title" onClick={event => {
-        event.preventDefault();
-        input.current?.focus();
-      }}>AI에 질문하기</a>
+      <a href="#/home">← 뉴스 목록</a>
+      <div className="reader-tool-links">
+        <a href="#reader-chat-title" onClick={event => { event.preventDefault(); jumpToTool('chat'); }}>AI에 질문하기</a>
+        <a href="#reader-notes-title" onClick={event => { event.preventDefault(); jumpToTool('notes'); }}>내 메모</a>
+      </div>
     </nav>
     <article className="card article-reader">
       <header className="reader-heading">
@@ -332,13 +376,17 @@ function Article({ id, activity, changeActivity }) {
         <div className="section-heading"><h2>{bodyLabel}</h2>
           {article.content_source === 'publisher' && !pastedText && <p className="meta">{article.source} 공개 본문</p>}
         </div>
-        {context && <div className="article-text" ref={articleText}>{context.split(/\n\s*\n/).map((paragraph, i) =>
+        {context && <div className="article-text" ref={articleText} onPointerDown={event => {
+          if (readerTool === 'notes' && automatic && event.pointerType === 'mouse' && event.button === 0) {
+            drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+          }
+        }}>{context.split(/\n\s*\n/).map((paragraph, i) =>
           <p key={i}>{paragraph}</p>)}</div>}
         {limited && !pastedText && <div className="original-note">
           <p>{article.content_truncated ? '이 화면에서는 제공된 일부 본문을 읽을 수 있습니다.' : '이 기사의 본문은 언론사에서 열 수 있습니다.'}</p>
           <a href={article.url} target="_blank" rel="noreferrer">언론사 원문에서 계속 읽기 ↗</a>
         </div>}
-        {selection && <button className="secondary selection-button" type="button"
+        {selection && readerTool === 'chat' && <button className="secondary selection-button" type="button"
           onMouseDown={event => event.preventDefault()} onClick={useSelection}>선택한 문장으로 질문</button>}
         {limited && <details className="paste-panel">
           <summary>{pastedText ? '붙여넣은 원문 수정' : '복사한 원문을 이 화면에서 읽기'}</summary>
@@ -362,9 +410,18 @@ function Article({ id, activity, changeActivity }) {
         </details>}
       </section>
     </article>
-    <Chat id={id} selection={selection} useSelection={useSelection} draftSelection={draftSelection}
-      clearSelection={() => setDraftSelection('')} inputRef={input} pastedText={pastedText}
-      onAnswered={question => setQuestions(previous => [...previous, question].slice(-8))} />
+    <aside className="card reader-tools" aria-label="기사 읽기 도구">
+      <div className="reader-tool-switch" role="group" aria-label="도구 선택">
+        <button type="button" aria-pressed={readerTool === 'chat'} aria-controls="article-chat-panel"
+          onClick={() => setReaderTool('chat')}>뉴스 안경</button>
+        <button type="button" aria-pressed={readerTool === 'notes'} aria-controls="article-notes-panel"
+          onClick={() => setReaderTool('notes')}>내 메모{memo.notes.length ? ` (${memo.notes.length})` : ''}</button>
+      </div>
+      <Chat id={id} selection={selection} useSelection={useSelection} draftSelection={draftSelection}
+        clearSelection={() => setDraftSelection('')} inputRef={input} pastedText={pastedText}
+        visible={readerTool === 'chat'} onAnswered={question => setQuestions(previous => [...previous, question].slice(-8))} />
+      <div id="article-notes-panel" hidden={readerTool !== 'notes'}><ArticleNotes memo={memo} selection={selection} /></div>
+    </aside>
     <ReadingReport id={id} questions={questions} />
   </div>;
 }
