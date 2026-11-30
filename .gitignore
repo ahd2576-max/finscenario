@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+data/*.tmp
+data/participation.sqlite3*
+.env
+.env.*
