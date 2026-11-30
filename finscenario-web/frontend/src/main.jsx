@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Debate, scenarioLabel } from './debate.jsx';
+import { Impact } from './impact.jsx';
 import './style.css';
 
 const pages = { home: '홈', issues: '이슈 탐색', debates: '토론·투표', me: '내 학습' };
@@ -91,33 +92,6 @@ function Compare({ issue }) {
     </article>)}</div></section>;
 }
 
-function Impact({ issue, activity, busy, mutate }) {
-  const counts = activity.counts[issue.id];
-  const winner = counts.indexOf(Math.max(...counts));
-  const closed = activity.closed.includes(issue.id);
-  return <div className="content-grid">
-    <section className="card"><p className="meta">{closed ? '투표 선정 시나리오' : '시연 분석 미리보기'} · {counts[winner]}표</p>
-      <h2>{scenarioLabel(issue, winner)}</h2><ScenarioDetails scenario={issue.scenarios[winner]} />
-      <h3>시점별로 확인할 영향</h3><Details entries={issue.impact} />
-    </section>
-    <section className="card"><h2>산업·자산과 기업 재무</h2><Details entries={[
-      ['검토 대상', issue.asset], ['기업에서 확인할 지표', issue.company],
-      ['기업별 재무 평가', '비교 가능한 기업 공시와 연결 재무제표를 확보한 뒤 평가합니다.'],
-    ]} />
-      <a href="https://dart.fss.or.kr/" target="_blank" rel="noreferrer">DART 공시 자료 확인</a>
-      <h3>사후 검증</h3><Details entries={[
-        ['추적할 지표', issue.indicator], ['검증할 질문', '전제가 충족됐나요? 직접 영향과 후속 영향은 예상한 방향으로 움직였나요?'],
-        ['검증 상태', '실측 자료 미연결 · 평가 보류'],
-      ]} /><Source issue={issue} />
-      <div className="actions"><a className="button secondary" href={issueLink(issue.id, 'compare')}>전체 시나리오 비교</a>
-        {closed && <button className="quiet" type="button" disabled={busy} onClick={async () => {
-          const current = location.hash;
-          if (await mutate(`/issues/${issue.id}/closed`, { active: false }) && location.hash === current) location.hash = issueLink(issue.id, 'debate');
-        }}>시연 투표 다시 열기</button>}</div>
-    </section>
-  </div>;
-}
-
 function IssuePage({ issue, route, ...actions }) {
   const { stage, choice } = route;
   return <>
@@ -129,7 +103,7 @@ function IssuePage({ issue, route, ...actions }) {
     {stage === 'compare' && <Compare issue={issue} />}
     {stage === 'debate' && <Debate key={`${issue.id}-${choice}`} issue={issue} choice={choice}
       impactLink={issueLink(issue.id, 'impact')} {...actions} />}
-    {stage === 'impact' && <Impact issue={issue} {...actions} />}
+    {stage === 'impact' && <Impact key={issue.id} issue={issue} issueLink={issueLink} {...actions} />}
   </>;
 }
 
