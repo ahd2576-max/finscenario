@@ -1,5 +1,11 @@
 # FINSCENARIO
 
+## React + FastAPI 버전
+
+이 브랜치의 React 화면과 Python API는 `finscenario-web` 폴더에 있습니다. [팀원용 실행 및 수정 안내](finscenario-web/README.md)에서 설치, 빌드, 실행 명령을 확인하세요.
+
+## 기존 Streamlit 버전
+
 경제·시사 입문자가 뉴스에서 출발해 생활 속 결정을 내리고, 그 결정이 내 생활과 시장에 어떻게 이어질지 탐구하는 3인 팀 프로젝트입니다.
 
 ## Streamlit 실행
