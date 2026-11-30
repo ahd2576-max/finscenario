@@ -11,6 +11,30 @@ from trafilatura import extract
 
 
 USER_AGENT = "FINSCENARIO"
+VERIFIED_PUBLISHERS = {
+    "biz.chosun.com": "조선비즈",
+    "imnews.imbc.com": "MBC 뉴스",
+    "news.einfomax.co.kr": "연합인포맥스",
+    "news.jtbc.co.kr": "JTBC 뉴스",
+    "news.kbs.co.kr": "KBS 뉴스",
+    "news.sbs.co.kr": "SBS 뉴스",
+    "www.chosun.com": "조선일보",
+    "www.donga.com": "동아일보",
+    "www.edaily.co.kr": "이데일리",
+    "www.hani.co.kr": "한겨레",
+    "www.hankyung.com": "한국경제",
+    "www.hankookilbo.com": "한국일보",
+    "www.khan.co.kr": "경향신문",
+    "www.mk.co.kr": "매일경제",
+    "www.mt.co.kr": "머니투데이",
+    "www.news1.kr": "뉴스1",
+    "www.newsis.com": "뉴시스",
+    "www.sedaily.com": "서울경제",
+    "www.segye.com": "세계일보",
+    "www.yna.co.kr": "연합뉴스",
+    "www.yonhapnewstv.co.kr": "연합뉴스TV",
+    "www.ytn.co.kr": "YTN",
+}
 ARTICLE_BODY = {
     "enews.imbc.com": None,
     "biz.chosun.com": None,
@@ -28,6 +52,16 @@ ARTICLE_BODY = {
 }
 PAYWALL = re.compile(r"(?:^|[\s_-])(?:paywall|subscriber-only|premium-only)(?:$|[\s_-])", re.I)
 BLOCKS = {"div", "p", "section", "h2", "h3", "h4", "li", "blockquote", "figure", "figcaption"}
+
+
+def verified_publisher(url):
+    try:
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.username is None and parts.port in (None, 443):
+            return VERIFIED_PUBLISHERS.get(parts.hostname)
+    except ValueError:
+        pass
+    return None
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -124,7 +158,7 @@ def fetch_publisher_article(article):
     try:
         parts = urlsplit(url)
         host = parts.hostname
-        if (parts.scheme != "https" or host not in ARTICLE_BODY or parts.username is not None
+        if (parts.scheme != "https" or (host not in ARTICLE_BODY and host not in VERIFIED_PUBLISHERS) or parts.username is not None
                 or parts.port not in (None, 443)):
             return article
         robots = robots_for(host)
@@ -146,7 +180,7 @@ def fetch_publisher_article(article):
                 url = target
         else:
             return article
-        text, image = extract_article(body, charset, url, ARTICLE_BODY[host])
+        text, image = extract_article(body, charset, url, ARTICLE_BODY.get(host))
     except (OSError, LookupError, ValueError, etree.LxmlError):
         return article
     if not article.get("image") and (image := https_image(image)):

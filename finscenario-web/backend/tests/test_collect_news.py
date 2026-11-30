@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi import HTTPException, Response
 
 from backend import main as web_api
-from backend.collect_news import collect_news, normalize_article, read_api_key
+from backend.collect_news import body_priority, collect_news, normalize_article, read_api_key
 from backend.main import read_news
 from backend.publisher import extract_article, fetch_publisher_article
 from backend.reading_report import make_report
@@ -26,6 +26,13 @@ def article(title, url, published_at):
     }
 
 
+def substantial_body():
+    return "\n\n".join(
+        f"{index}번째 문단입니다. " + "공식 자료의 수치로 정책의 변화와 배경을 설명합니다. " * 6
+        for index in range(1, 8)
+    )
+
+
 class CollectNewsTests(unittest.TestCase):
     def test_normalize_article_rejects_non_web_urls(self):
         normalized = normalize_article(
@@ -37,18 +44,20 @@ class CollectNewsTests(unittest.TestCase):
     def test_collect_news_selects_learning_topics_and_deduplicates_articles(self):
         responses = [
             {"articles": [
-                article("기준금리 동결의 의미", "https://news.example/economy", "2026-11-29T15:00:00Z"),
-                article("관세 인상이 수출에 미치는 영향", "https://news.example/shared", "2026-11-30T02:00:00Z"),
-                article("예전 기준금리 소식", "https://news.example/older", "2026-11-29T14:59:59Z"),
-                article("연예인 이혼에 재산분할 논란", "https://news.example/gossip", "2026-11-30T08:00:00Z"),
+                article("기준금리 동결의 의미", "https://www.hankyung.com/economy", "2026-11-29T15:00:00Z"),
+                article("관세 인상이 수출에 미치는 영향", "https://www.ytn.co.kr/shared", "2026-11-30T02:00:00Z"),
+                article("예전 기준금리 소식", "https://www.yna.co.kr/older", "2026-11-29T14:59:59Z"),
+                article("연예인 이혼에 재산분할 논란", "https://www.yna.co.kr/gossip", "2026-11-30T08:00:00Z"),
+                article("통화정책과 인플레이션", "https://www.yna.co.kr.fake.example/spoof", "2026-11-30T09:00:00Z"),
+                article("예산안 금융지원", "https://www.yna.co.kr/brief", "2026-11-30T09:00:00Z"),
             ]},
             {"articles": [
-                article("전세가율과 전세보증금", "https://news.example/home", "2026-11-30T14:59:59Z"),
-                article("관세 인상이 수출에 미치는 영향", "https://news.example/shared", "2026-11-30T02:00:00Z"),
-                article("기준금리 동결의 의미", "https://news.example/reprint", "2026-11-30T03:00:00Z"),
-                article("회사채 토큰증권 발행 절차", "https://news.example/token", "2026-11-30T06:00:00Z"),
-                article("토큰증권은 코인과 어떻게 다른가", "https://news.example/token-related", "2026-11-30T07:00:00Z"),
-                article("당일 기준금리 발표", "https://news.example/today", "2026-11-30T15:00:00Z"),
+                article("전세가율과 전세보증금", "https://www.hani.co.kr/home", "2026-11-30T14:59:59Z"),
+                article("관세 인상이 수출에 미치는 영향", "https://www.ytn.co.kr/shared", "2026-11-30T02:00:00Z"),
+                article("기준금리 동결의 의미", "https://www.yna.co.kr/reprint", "2026-11-30T03:00:00Z"),
+                article("회사채 토큰증권 발행 절차", "https://www.hankyung.com/token", "2026-11-30T06:00:00Z"),
+                article("토큰증권은 코인과 어떻게 다른가", "https://www.yna.co.kr/token-related", "2026-11-30T07:00:00Z"),
+                article("당일 기준금리 발표", "https://www.yna.co.kr/today", "2026-11-30T15:00:00Z"),
             ]},
             {"articles": []},
         ]
@@ -58,9 +67,16 @@ class CollectNewsTests(unittest.TestCase):
         ]
         fixed_time = datetime(2026, 12, 1, 0, tzinfo=timezone.utc)
 
+        def enrich(items):
+            self.assertTrue(all("example" not in item["url"] for item in items))
+            return [{**item, "content_source": "publisher",
+                     "content": "속보 한 문장입니다." if item["url"].endswith("/brief") else substantial_body()}
+                    for item in items]
+
         with (
             patch("backend.collect_news.urlopen", side_effect=mocked_responses) as request,
             patch("backend.collect_news.time.sleep"),
+            patch("backend.collect_news.enrich_articles", side_effect=enrich),
         ):
             edition = collect_news("not-a-real-key", now=fixed_time)
 
@@ -79,8 +95,24 @@ class CollectNewsTests(unittest.TestCase):
         self.assertTrue(all(item["category"] == "경제" for item in edition["articles"]))
         self.assertEqual({item["topic"] for item in edition["articles"]}, {"금리·물가", "환율·무역", "주거·가계", "금융·투자"})
         self.assertEqual(sum("토큰증권" in item["title"] for item in edition["articles"]), 1)
+        self.assertTrue(all(item["source"] != "뉴스 출처" for item in edition["articles"]))
         self.assertEqual(edition["news_date"], "2026-11-30")
         self.assertEqual(edition["collected_at"], "2026-12-01T09:00:00+09:00")
+
+    def test_body_priority_rejects_snippets_and_repeated_paragraphs(self):
+        body = substantial_body()
+        self.assertIsNotNone(body_priority({"content": body, "content_source": "publisher"}))
+        self.assertIsNone(body_priority({"content": body, "content_source": "gnews", "content_truncated": True}))
+        duplicated = (body.split("\n\n")[0] + "\n\n") * 12
+        self.assertIsNone(body_priority({"content": duplicated, "content_source": "publisher"}))
+
+    def test_query_article_identifiers_distinguish_articles_and_ignore_tracking(self):
+        base = "https://news.einfomax.co.kr/news/articleView.html"
+        when = "2026-11-30T00:00:00Z"
+        def id_for(query):
+            return normalize_article(article("제목", f"{base}?{query}", when), "경제")[0]["id"]
+        self.assertNotEqual(id_for("idxno=11"), id_for("idxno=12"))
+        self.assertEqual(id_for("idxno=11"), id_for("utm_source=foo&idxno=11"))
 
     def test_read_api_key_accepts_quoted_env_value(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {}, clear=True):

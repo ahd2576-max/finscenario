@@ -9,10 +9,11 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from .config import setting
+from .publisher import enrich_articles, verified_publisher
 
 
 BASE = Path(__file__).resolve().parent
@@ -21,7 +22,10 @@ PUBLIC_OUTPUT = BASE / "data" / "news.json"
 KST = timezone(timedelta(hours=9))
 MAX_ARTICLES = 10
 MAX_PER_TOPIC = 3
-MAX_PAGES = 6
+MAX_PAGES = 10
+MAX_BODY_CANDIDATES = 36
+MIN_BODY_LENGTH = 1100
+MIN_PARAGRAPHS = 5
 TOPICS = {
     "금리·물가": ("기준금리", "금리", "물가", "인플레이션", "디플레이션", "통화정책", "양적완화",
                  "구매력", "소비자물가지수", "실질금리", "금리차", "물가지수"),
@@ -41,6 +45,8 @@ PERSONAL_NEWS = re.compile(r"재산분할|이혼|열애|청혼|드라마|예능|
 EXPLANATORY = re.compile(r"왜|어떻게|무슨뜻|쉽게|원리|배경|의미|쟁점|영향|전망|분석|제도|정책|비교")
 SENSATIONAL = re.compile(r"어쩌나|날아갔다|대박|급등주|혼자다른나라|전권|인사권")
 SHARED_STORIES = ("공공매입", "토큰증권", "opec")
+REPORTING_CLUES = ("자료", "통계", "조사", "보고서", "전년", "전월", "집계", "비교", "배경", "영향", "전망")
+TRACKING_PARAMETERS = {"ref", "source", "fbclid", "gclid", "sid", "utm"}
 
 
 def normalize_article(item, category):
@@ -77,6 +83,10 @@ def normalize_article(item, category):
         published = published.replace(tzinfo=timezone.utc)
 
     canonical = f"{parsed_url.netloc.lower()}{parsed_url.path.rstrip('/')}"
+    article_params = sorted((key, value) for key, value in parse_qsl(parsed_url.query)
+                            if key.casefold() not in TRACKING_PARAMETERS and not key.casefold().startswith("utm_"))
+    if article_params:
+        canonical += "?" + urlencode(article_params)
     description = item.get("description")
     content = item.get("content")
     content = content.strip() if isinstance(content, str) else ""
@@ -141,7 +151,7 @@ def compact(text):
 def learning_priority(article):
     title = compact(article["title"])
     description = compact(article["description"])
-    if PERSONAL_NEWS.search(title) or article["title"].startswith(("[단상]", "[인사]")):
+    if PERSONAL_NEWS.search(title) or article["title"].startswith(("[단상]", "[인사]", "[사설]", "[기고]", "[칼럼]")):
         return None
     scores = {
         topic: 5 * sum(term in title for term in terms)
@@ -153,6 +163,21 @@ def learning_priority(article):
         return None
     score = scores[topic] + min(3, len(EXPLANATORY.findall(title)) * 2) - min(4, len(SENSATIONAL.findall(title)) * 2)
     return (score, topic, title) if score >= 4 else None
+
+
+def body_priority(article):
+    if article.get("content_source") != "publisher" or article.get("content_truncated"):
+        return None
+    paragraphs = set()
+    for paragraph in re.split(r"\n\s*\n", article.get("content") or ""):
+        paragraph = " ".join(paragraph.split())
+        if len(paragraph) >= 45:
+            paragraphs.add(paragraph)
+    length = sum(len(paragraph) for paragraph in paragraphs)
+    if length < MIN_BODY_LENGTH or len(paragraphs) < MIN_PARAGRAPHS:
+        return None
+    cues = sum(any(clue in paragraph for paragraph in paragraphs) for clue in REPORTING_CLUES)
+    return min(length, 4200) // 180 + min(8, cues) * 2
 
 
 def collect_news(api_key, now=None):
@@ -178,18 +203,27 @@ def collect_news(api_key, now=None):
             if normalized is None:
                 continue
             article, published = normalized
-            if not start <= published < end:
+            source = verified_publisher(article["url"])
+            if not source or not start <= published < end:
                 continue
             priority = learning_priority(article)
             if priority is None:
                 continue
             score, topic, headline = priority
-            candidates.setdefault(article["id"], (score, published, headline, {**article, "topic": topic}))
+            candidates.setdefault(article["id"], (score, published, headline, {**article, "source": source, "topic": topic}))
 
     if not candidates:
         raise RuntimeError(errors[0] if errors else f"GNews에서 {start.date()}에 발행된 경제 학습 기사를 찾지 못했습니다.")
 
     ranked = sorted(candidates.values(), key=lambda entry: (entry[0], entry[1]), reverse=True)
+    shortlist = ranked[:MAX_BODY_CANDIDATES]
+    verified = []
+    for (score, published, headline, _), article in zip(shortlist, enrich_articles([entry[3] for entry in shortlist])):
+        if (depth := body_priority(article)) is not None:
+            verified.append((score + depth, published, headline, article))
+    if not verified:
+        raise RuntimeError(f"{start.date()}에 발행된 기사 중 출처와 본문 분량 기준을 충족한 기사가 없습니다. 이전 편집판을 유지합니다.")
+    ranked = sorted(verified, key=lambda entry: (entry[0], entry[1]), reverse=True)
     collected = []
     seen_titles = []
     seen_stories = set()
@@ -262,9 +296,8 @@ def main():
             ]
             save_news(edition, PUBLIC_OUTPUT)
         else:
-            from .publisher import enrich_articles
-
-            edition["articles"] = enrich_articles(edition["articles"])
+            if args.refresh_body:
+                edition["articles"] = enrich_articles(edition["articles"])
             save_news(edition)
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from None
