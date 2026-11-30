@@ -22,11 +22,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Fetch Korean business and general headlines
+      - name: Select Korean economic learning articles
         working-directory: finscenario-web
         env:
           GNEWS_API_KEY: ${{ secrets.GNEWS_API_KEY }}
-        run: python -m backend.collect_news
+        run: python -m backend.collect_news --metadata-only
       - name: Commit updated news edition
         shell: bash
         run: |

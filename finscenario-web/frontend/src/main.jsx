@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Debate, scenarioLabel } from './debate.jsx';
-import { Impact } from './impact.jsx';
 import './style.css';
 
-const pages = { home: '홈', issues: '이슈 탐색', debates: '토론·투표', me: '내 학습' };
-const stages = { brief: '이슈 이해', compare: '시나리오 비교', debate: '토론·투표', impact: '파급효과·검증' };
-const issueLink = (id, stage = 'brief', choice) => `#/issue/${id}/${stage}${choice === undefined ? '' : `/${choice}`}`;
+const pages = { home: '홈', issues: '기사 탐색', me: '내 학습' };
+const articleLink = id => `#/article/${id}`;
+const articleId = /^[0-9a-f]{24}$/;
+const articleTopic = article => article.topic || article.category;
 
-async function request(path, method = 'GET', body, signal) {
+async function request(path, { method = 'GET', body, signal } = {}) {
   const options = { method, signal, cache: 'no-store' };
   if (body !== undefined) {
     options.headers = { 'Content-Type': 'application/json' };
@@ -17,191 +16,369 @@ async function request(path, method = 'GET', body, signal) {
   const response = await fetch(`/api${path}`, options);
   const data = await response.json().catch(() => null);
   if (!response.ok || !data) {
-    const detail = data?.detail;
-    const validation = Array.isArray(detail) && detail.find(item => item.type === 'value_error');
-    throw new Error(typeof detail === 'string' ? detail : validation?.msg.replace(/^Value error, /, '') ||
-      (response.status === 422 ? '필수 항목과 입력 내용을 확인해 주세요.' : '서버 응답을 받을 수 없습니다. 잠시 후 다시 시도해 주세요.'));
+    throw new Error(typeof data?.detail === 'string' ? data.detail :
+      response.status === 422 ? '질문의 길이와 입력 내용을 확인해 주세요.' : '서버 응답을 받지 못했습니다.');
   }
   return data;
 }
 
-function readRoute() {
-  const [page = 'home', id, stage = 'brief', rawChoice] = location.hash.slice(2).split('/').filter(Boolean);
-  return { page, id, stage: Object.hasOwn(stages, stage) ? stage : 'brief',
-    choice: /^[0-2]$/.test(rawChoice) ? rawChoice : '' };
+function routeFromHash() {
+  const [page = 'home', id = ''] = location.hash.slice(2).split('/').filter(Boolean);
+  if (page === 'issue') {
+    const oldId = /^news-([0-9a-f]{24})-[0-9a-f]{12}$/.exec(id);
+    if (oldId) return { page: 'article', id: oldId[1] };
+  }
+  return { page, id };
 }
 
-function Save({ issue, activity, busy, mutate }) {
-  const saved = activity.saved.includes(issue.id);
-  return <button className="quiet" type="button" aria-pressed={saved} disabled={busy}
-    onClick={() => mutate(`/issues/${issue.id}/saved`, { active: !saved })}>{saved ? '저장 해제' : '이슈 저장'}</button>;
-}
-
-function IssueList({ issues, stage = 'brief', ...actions }) {
-  if (!issues.length) return <p className="empty">표시할 이슈가 없습니다.</p>;
-  return <div className="grid">{issues.map(issue => <article className="card issue-card" key={issue.id}>
-    <div className="card-content">
-      <p className="meta">{issue.category} · {issue.minutes}분 학습</p>
-      <h3><a href={issueLink(issue.id, stage)}>{issue.title}</a></h3>
-      <p>{issue.summary}</p>
-      <div className="actions"><a className="button secondary" href={issueLink(issue.id, stage)}>
-        {stage === 'debate' ? '토론·투표 보기' : '이슈 읽기'}</a><Save issue={issue} {...actions} /></div>
-    </div>
-  </article>)}</div>;
-}
-
-function formatNewsDate(value) {
+function dateLabel(value) {
+  if (!value) return '';
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
+  if (Number.isNaN(date.getTime())) return '';
   return new Intl.DateTimeFormat('ko-KR', {
     timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short',
   }).format(date);
 }
 
-function NewsFeed({ news, issues }) {
-  const byArticle = new Map(issues.map(issue => [issue.news_article_id, issue]));
-  return <section>
-    <div className="section-heading"><h2>오늘의 뉴스 화두</h2></div>
-    {news.articles.length ? <>
-      <p className="meta">GNews · {news.news_date && `${news.news_date} 발행 기사 · `}마지막 수집 {formatNewsDate(news.collected_at)}</p>
-      <div className="grid">{news.articles.map(article => {
-        const lesson = byArticle.get(article.id);
-        return <article className="card news-card" key={article.id}>
-          <p className="meta">{article.category} · {article.source} · {formatNewsDate(article.published_at)}</p>
-          <h3><a href={article.url} target="_blank" rel="noreferrer">{article.title}</a></h3>
-          {article.description && <p>{article.description}</p>}
-          {lesson && <>
-            <p><strong>토론 질문</strong> {lesson.debate_question}</p>
-            <div className="actions">
-              <a className="button secondary" href={issueLink(lesson.id, 'compare')}>시나리오 비교</a>
-              <a className="button secondary" href={issueLink(lesson.id, 'debate')}>토론·투표</a>
-            </div>
-          </>}
-        </article>;
-      })}</div>
-    </> : <p className="empty">오늘의 뉴스가 아직 준비되지 않았습니다. 다음 정기 갱신 후 다시 방문해 주세요.</p>}
+function ArticleMeta({ article }) {
+  return <p className="meta">{[articleTopic(article), article.source, dateLabel(article.published_at)].filter(Boolean).join(' · ')}</p>;
+}
+
+function Cover({ article, className = '', eager = false }) {
+  const [failed, setFailed] = useState(false);
+  if (!article.image || failed) return null;
+  return <img className={className} src={article.image} alt="" loading={eager ? 'eager' : 'lazy'}
+    referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+}
+
+function ArticleList({ articles, empty = '표시할 기사가 없습니다.' }) {
+  if (!articles.length) return <p className="empty">{empty}</p>;
+  return <div className="grid">{articles.map(article => <article className="card news-card" key={article.id}>
+    <Cover article={article} className="card-cover" />
+    <div className="card-copy">
+      <ArticleMeta article={article} />
+      <h3><a href={articleLink(article.id)}>{article.title}</a></h3>
+      <div className="card-bottom">
+        <a href={articleLink(article.id)}>기사 읽기 <span aria-hidden="true">→</span></a>
+        {article.body_available && <span className="body-tag">본문 제공</span>}
+      </div>
+    </div>
+  </article>)}</div>;
+}
+
+function Home({ news }) {
+  const lead = news.articles.find(article => article.category === '경제' && article.image) ??
+    news.articles.find(article => article.category === '경제') ?? news.articles[0];
+  return <>
+    <header className="edition-masthead">
+      <h1>오늘의 경제 이슈</h1>
+      {news.news_date && <p>{news.news_date} 발행 기사 <span>·</span> {news.articles.length}건</p>}
+    </header>
+    <section className="news-edition" aria-labelledby="news-feed-title">
+      <div className="section-heading"><h2 id="news-feed-title">오늘의 뉴스 화두</h2>
+        {news.collected_at && <p className="meta">갱신 {dateLabel(news.collected_at)}</p>}
+      </div>
+      {lead && <article className="lead-story">
+        <div className="lead-copy">
+          <ArticleMeta article={lead} />
+          <h2><a href={articleLink(lead.id)}>{lead.title}</a></h2>
+          <a className="button lead-button" href={articleLink(lead.id)}>대표 기사 읽기 <span aria-hidden="true">→</span></a>
+        </div>
+        <Cover article={lead} className="lead-cover" eager />
+      </article>}
+      <ArticleList articles={news.articles.filter(article => article.id !== lead?.id)}
+        empty={lead ? '오늘은 대표 기사 1건이 수집됐습니다.' : '아직 수집된 기사가 없습니다.'} />
+    </section>
+  </>;
+}
+
+function Browse({ articles }) {
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('');
+  const search = query.trim().toLocaleLowerCase('ko');
+  const filtered = articles.filter(article => (!category || articleTopic(article) === category)
+    && [article.title, article.source, articleTopic(article)].some(value => value?.toLocaleLowerCase('ko').includes(search)));
+  return <>
+    <h1>기사 탐색</h1>
+    <div className="filters">
+      <label>기사 검색<input type="search" placeholder="기사 제목 또는 매체" value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <label>분야<select value={category} onChange={event => setCategory(event.target.value)}>
+        <option value="">전체</option>
+        {[...new Set(articles.map(articleTopic))].map(name => <option key={name}>{name}</option>)}
+      </select></label>
+    </div>
+    <ArticleList articles={filtered} />
+  </>;
+}
+
+function Learning({ data, activity }) {
+  const articles = [...data.news.articles, ...data.archived_articles];
+  return <>
+    <h1>내 학습</h1>
+    <section className="news-edition"><h2>저장한 기사</h2>
+      <ArticleList articles={articles.filter(article => activity.saved.includes(article.id))} empty="저장한 기사가 없습니다." />
+    </section>
+    <section className="news-edition"><h2>최근 읽은 기사</h2>
+      <ArticleList articles={articles.filter(article => activity.read.includes(article.id))} empty="읽은 기사가 없습니다." />
+    </section>
+  </>;
+}
+
+function Chat({ id, selection, useSelection, draftSelection, clearSelection, inputRef, pastedText, onAnswered }) {
+  const [question, setQuestion] = useState('');
+  const [history, setHistory] = useState([]);
+  const [pending, setPending] = useState('');
+  const [error, setError] = useState('');
+  const controller = useRef(null);
+  const log = useRef(null);
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [history, pending]);
+  useEffect(() => {
+    if (draftSelection) setQuestion(previous => previous || '선택한 문장이 무슨 뜻인가요?');
+  }, [draftSelection]);
+
+  async function ask(event) {
+    event.preventDefault();
+    if (!question.trim() || controller.current) return;
+    const text = question.trim();
+    const quoted = draftSelection;
+    const current = new AbortController();
+    controller.current = current;
+    setPending(text);
+    setError('');
+    try {
+      const result = await request(`/articles/${id}/chat`, {
+        method: 'POST', signal: current.signal,
+        body: { question: text, selection: quoted, pasted_text: pastedText, history: history.slice(-6).map(({ role, content, selection: quote }) => ({
+          role, content: (quote ? `${content}\n선택한 문장: ${quote}` : content).slice(0, 1600),
+        })) },
+      });
+      setHistory(previous => [...previous, { role: 'user', content: text, selection: quoted }, { role: 'assistant', content: result.answer }]);
+      onAnswered(quoted ? `${text} ${quoted}`.slice(0, 1600) : text);
+      setQuestion('');
+      clearSelection();
+    } catch (failure) {
+      if (failure.name !== 'AbortError') setError(failure.message);
+    } finally {
+      controller.current = null;
+      setPending('');
+    }
+  }
+
+  return <aside className="card reader-chat" aria-labelledby="reader-chat-title">
+    <div className="chat-heading">
+      <span className="chat-icon" aria-hidden="true">?</span>
+      <div><h2 id="reader-chat-title">뉴스 안경</h2>
+        <p>어려운 단어나 문장을 질문하거나 본문에서 문장을 선택해 보세요.</p></div>
+    </div>
+    <div className="chat-history" ref={log} role="log" aria-label="기사 질문과 답변" hidden={!history.length && !pending}>
+      {history.map((message, index) => <div className={`chat-message ${message.role}`} key={index}>
+        <strong>{message.role === 'user' ? '내 질문' : 'AI 답변'}</strong>
+        {message.selection && <blockquote>{message.selection}</blockquote>}
+        <p>{message.content}</p>
+      </div>)}
+      {pending && <div className="chat-message user"><strong>내 질문</strong><p>{pending}</p></div>}
+    </div>
+    {pending && <p role="status" className="meta">답변을 작성 중입니다. 첫 질문은 모델을 여는 데 시간이 걸릴 수 있습니다.</p>}
+    {error && <p role="alert" className="notice error">{error}</p>}
+    <form onSubmit={ask} className="chat-form">
+      {selection && !draftSelection && <button type="button" className="secondary use-selection" disabled={Boolean(pending)}
+        onMouseDown={event => event.preventDefault()} onClick={useSelection}>선택한 문장으로 질문</button>}
+      {draftSelection && <div className="chat-selection">
+        <blockquote>{draftSelection}</blockquote>
+        <button type="button" className="quiet" disabled={Boolean(pending)} onClick={clearSelection}>인용 빼기</button>
+      </div>}
+      <label>질문 입력
+        <textarea ref={inputRef} rows={3} required maxLength={1600} value={question} disabled={Boolean(pending)}
+          onChange={event => setQuestion(event.target.value)} placeholder="예: 여기서 ‘관세’가 무슨 뜻인가요?" />
+      </label>
+      <button type="submit" className="primary" disabled={Boolean(pending) || !question.trim()}>질문 보내기 <span aria-hidden="true">↑</span></button>
+    </form>
+  </aside>;
+}
+
+function ReadingReport({ id, questions }) {
+  const panel = useRef(null);
+  const [visible, setVisible] = useState(false);
+  const [sections, setSections] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: '250px' });
+    observer.observe(panel.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    request(`/articles/${id}/reading-report`, {
+      method: 'POST', signal: controller.signal, body: { questions },
+    }).then(result => setSections(result.sections)).catch(failure => {
+      if (failure.name !== 'AbortError') setError(failure.message);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [id, questions, visible, retry]);
+
+  return <section ref={panel} className="card reading-report" aria-labelledby="reading-report-title" aria-busy={loading}>
+    <header>
+      <h2 id="reading-report-title">기사 배경 리포트</h2>
+      <p className="meta">공개 참고 자료에서 {questions.length ? '이미 질문한 주제와 겹치지 않는 ' : ''}기사 배경을 찾아 정리합니다.</p>
+    </header>
+    {loading && <p className="meta" role="status">관련 자료를 찾는 중입니다.</p>}
+    {error && <div><p className="notice error" role="alert">{error}</p>
+      <button type="button" className="secondary" onClick={() => setRetry(value => value + 1)}>다시 검색</button></div>}
+    {!loading && sections?.length === 0 && <p className="empty">추가로 소개할 관련 배경 자료를 찾지 못했습니다.</p>}
+    {sections?.map(section => <section className="report-section" key={section.heading}>
+      <h3>{section.heading}</h3><p>{section.explanation}</p>
+      <p className="report-check"><strong>기사와 연결해서 읽기</strong><br />{section.check}</p>
+      <ul className="report-sources" aria-label="참고 출처">{section.sources.map(source =>
+        <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.label} ↗</a></li>)}</ul>
+    </section>)}
   </section>;
 }
 
-function Details({ entries }) {
-  return <dl className="details">{entries.map(([label, value]) => <div key={label}>
-    <dt>{label}</dt><dd>{value}</dd>
-  </div>)}</dl>;
-}
+function Article({ id, activity, changeActivity }) {
+  const [article, setArticle] = useState(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [selection, setSelection] = useState('');
+  const [draftSelection, setDraftSelection] = useState('');
+  const [pastedText, setPastedText] = useState('');
+  const [pasteDraft, setPasteDraft] = useState('');
+  const [questions, setQuestions] = useState([]);
+  const articleText = useRef(null);
+  const input = useRef(null);
+  const readRecorded = useRef(false);
+  const saved = activity.saved.includes(id);
+  const context = pastedText || article?.content || article?.description;
 
-function Source({ issue }) {
-  const [name, url, description] = issue.source;
-  return <p className="source"><a href={url} target="_blank" rel="noreferrer">{name}</a><small>{description}</small></p>;
-}
+  useEffect(() => {
+    const controller = new AbortController();
+    request(`/articles/${id}`, { signal: controller.signal }).then(setArticle).catch(failure => {
+      if (failure.name !== 'AbortError') setError(failure.message);
+    });
+    return () => controller.abort();
+  }, [id]);
 
-function Brief({ issue }) {
-  return <div className="content-grid">
-    <section className="card"><h2>어떤 결정을 내려야 할까요?</h2><p>{issue.challenge}</p>
-      <h3>상황의 흐름</h3><Details entries={issue.timeline} />
-      <a className="button primary" href={issueLink(issue.id, 'compare')}>시나리오 비교 시작</a>
-    </section>
-    <section className="card"><h2>누가 영향을 받나요?</h2><Details entries={issue.actors} />
-      <h3>핵심 경제 개념</h3><Details entries={[[issue.concept, issue.definition]]} />
-      <h3>배경 사실과 출처</h3><ul>{issue.facts.map(fact => <li key={fact}>{fact}</li>)}</ul><Source issue={issue} />
-    </section>
+  useEffect(() => {
+    if (!article || readRecorded.current || activity.read.includes(id)) return;
+    readRecorded.current = true;
+    void changeActivity(id, 'read', true).catch(() => {});
+  }, [article, activity.read, id, changeActivity]);
+
+  useEffect(() => {
+    function recordSelection() {
+      const selected = document.getSelection();
+      if (selected?.rangeCount && articleText.current?.contains(selected.getRangeAt(0).commonAncestorContainer)) {
+        setSelection(selected.toString().trim().slice(0, 1000));
+      }
+    }
+    document.addEventListener('selectionchange', recordSelection);
+    return () => document.removeEventListener('selectionchange', recordSelection);
+  }, []);
+
+  async function toggleSave() {
+    setSaving(true);
+    setError('');
+    try { await changeActivity(id, 'saved', !saved); }
+    catch (failure) { setError(failure.message); }
+    finally { setSaving(false); }
+  }
+
+  function useSelection() {
+    setDraftSelection(selection);
+    setSelection('');
+    input.current?.focus({ preventScroll: matchMedia('(min-width: 901px)').matches });
+  }
+
+  if (!article) return error ? <p role="alert">{error}</p> : <p role="status">기사를 불러오는 중입니다.</p>;
+  const limited = !article.content || article.content_truncated;
+  const bodyLabel = pastedText ? '붙여넣은 원문' : article.content
+    ? article.content_truncated ? '제공된 본문 일부' : '기사 본문'
+    : context ? '매체에서 제공한 기사 소개' : '기사 원문';
+  return <div className="reader">
+    <nav className="reader-nav" aria-label="기사 이동">
+      <a href="#/home">← 뉴스 목록</a><a href="#reader-chat-title" onClick={event => {
+        event.preventDefault();
+        input.current?.focus();
+      }}>AI에 질문하기</a>
+    </nav>
+    <article className="card article-reader">
+      <header className="reader-heading">
+        <ArticleMeta article={article} />
+        <h1>{article.title}</h1>
+        <div className="actions">
+          <a className="button secondary" href={article.url} target="_blank" rel="noreferrer">언론사에서 원문 열기 ↗</a>
+          <button type="button" className="quiet" aria-pressed={saved} disabled={saving} onClick={toggleSave}>{saved ? '저장 해제' : '기사 저장'}</button>
+        </div>
+      </header>
+      <Cover article={article} className="reader-cover" eager />
+      {error && <p role="alert" className="notice error">{error}</p>}
+      <section className="reader-body">
+        <div className="section-heading"><h2>{bodyLabel}</h2>
+          {article.content_source === 'publisher' && !pastedText && <p className="meta">{article.source} 공개 본문</p>}
+        </div>
+        {context && <div className="article-text" ref={articleText}>{context.split(/\n\s*\n/).map((paragraph, i) =>
+          <p key={i}>{paragraph}</p>)}</div>}
+        {limited && !pastedText && <div className="original-note">
+          <p>{article.content_truncated ? '이 화면에서는 제공된 일부 본문을 읽을 수 있습니다.' : '이 기사의 본문은 언론사에서 열 수 있습니다.'}</p>
+          <a href={article.url} target="_blank" rel="noreferrer">언론사 원문에서 계속 읽기 ↗</a>
+        </div>}
+        {selection && <button className="secondary selection-button" type="button"
+          onMouseDown={event => event.preventDefault()} onClick={useSelection}>선택한 문장으로 질문</button>}
+        {limited && <details className="paste-panel">
+          <summary>{pastedText ? '붙여넣은 원문 수정' : '복사한 원문을 이 화면에서 읽기'}</summary>
+          <form onSubmit={event => {
+            event.preventDefault();
+            setPastedText(pasteDraft.trim());
+            setSelection('');
+            setDraftSelection('');
+          }}>
+            <label>언론사 페이지에서 복사한 본문<textarea rows={5} maxLength={64000} value={pasteDraft}
+              onChange={event => setPasteDraft(event.target.value)} placeholder="복사한 기사 원문을 붙여넣으세요." /></label>
+            <div className="actions">
+              <button className="secondary" disabled={!pasteDraft.trim()}>본문 표시</button>
+              {pastedText && <button type="button" className="quiet" onClick={() => {
+                setPastedText('');
+                setPasteDraft('');
+                setDraftSelection('');
+              }}>붙여넣은 원문 지우기</button>}
+            </div>
+          </form>
+        </details>}
+      </section>
+    </article>
+    <Chat id={id} selection={selection} useSelection={useSelection} draftSelection={draftSelection}
+      clearSelection={() => setDraftSelection('')} inputRef={input} pastedText={pastedText}
+      onAnswered={question => setQuestions(previous => [...previous, question].slice(-8))} />
+    <ReadingReport id={id} questions={questions} />
   </div>;
 }
 
-function ScenarioDetails({ scenario }) {
-  const [, goal, assumption, chain, risk, counter] = scenario;
-  return <><p>{goal}</p><Details entries={[
-    ['성립 전제', assumption], ['가능한 전개', chain.split('|').join(' → ')],
-    ['실패 조건', risk], ['검토할 변수', counter],
-  ]} /></>;
-}
-
-function Compare({ issue }) {
-  return <section><h2>어떤 선택을 하시겠습니까?</h2>
-    <p>기사에 기반한 학습용 가정입니다. 각 선택이 성립하는 조건과 위험을 비교해 보세요.</p>
-    <div className="grid">{issue.scenarios.map((scenario, index) =>
-    <article className="card scenario" key={scenario[0]}>
-      <h3>{scenarioLabel(issue, index)}</h3><ScenarioDetails scenario={scenario} />
-      <a className="button secondary" href={issueLink(issue.id, 'debate', index)}>이 관점에서 토론하기</a>
-    </article>)}</div></section>;
-}
-
-function IssuePage({ issue, route, ...actions }) {
-  const { stage, choice } = route;
-  return <>
-    <section className="page-heading"><p className="meta">{issue.category} · {issue.minutes}분 학습 · 뉴스 기반 학습</p>
-      <h1>{issue.title}</h1><p>{issue.summary}</p>
-      {stage !== 'brief' && <Source issue={issue} />}
-      <Save issue={issue} {...actions} /></section>
-    <nav className="stages" aria-label="학습 단계">{Object.entries(stages).map(([key, label]) =>
-      <a href={issueLink(issue.id, key)} aria-current={stage === key ? 'page' : undefined} key={key}>{label}</a>)}</nav>
-    {stage === 'brief' && <Brief issue={issue} />}
-    {stage === 'compare' && <Compare issue={issue} />}
-    {stage === 'debate' && <Debate key={`${issue.id}-${choice}`} issue={issue} choice={choice}
-      impactLink={issueLink(issue.id, 'impact')} {...actions} />}
-    {stage === 'impact' && <Impact key={issue.id} issue={issue} issueLink={issueLink} {...actions} />}
-  </>;
-}
-
-function Home({ data }) {
-  const leadArticle = data.news.articles.find(article => article.category === '경제');
-  const featured = data.issues.find(issue => issue.news_article_id === leadArticle?.id) ?? data.issues[0];
-  const edition = [data.news.news_date, '뉴스 기반 학습'].filter(Boolean).join(' · ');
-  return <><h1 className="home-title">오늘의 경제 이슈</h1>
-    {featured && <section className="hero">
-      <div className="hero-content"><p className="meta">{edition}</p>
-        <h2>{featured.title}</h2><p>{featured.challenge}</p>
-        <a className="button light" href={issueLink(featured.id)}>대표 이슈 읽기</a>
-        <a className="button on-dark" href={issueLink(featured.id, 'compare')}>시나리오 비교</a>
-      </div>
-    </section>}
-    <NewsFeed news={data.news} issues={data.issues} />
-  </>;
-}
-
-function Browse({ issues, page, ...actions }) {
-  const [category, setCategory] = useState('전체');
-  const [query, setQuery] = useState('');
-  const categories = ['전체', ...new Set(issues.map(issue => issue.category))];
-  const search = query.trim().toLocaleLowerCase('ko');
-  const filtered = issues.filter(issue => (category === '전체' || issue.category === category) &&
-    ['title', 'category', 'summary', 'indicator', 'concept'].some(field => issue[field].toLocaleLowerCase('ko').includes(search)));
-  return <><div className="page-heading"><h1>{page === 'issues' ? '경제 이슈 둘러보기' : '토론·투표'}</h1></div>
-    <div className="filters"><label>이슈 검색<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="금리, AI, 환율 등" /></label>
-      <label>분야<select value={category} onChange={event => setCategory(event.target.value)}>{categories.map(name => <option key={name}>{name}</option>)}</select></label></div>
-    <IssueList issues={filtered} stage={page === 'debates' ? 'debate' : 'brief'} {...actions} />
-  </>;
-}
-
-function Learning({ issues, activity, ...actions }) {
-  const history = new Set([...activity.read, ...Object.keys(activity.votes), ...Object.keys(activity.posts)]);
-  const stats = [['학습 이슈', activity.read.length], ['저장한 이슈', activity.saved.length],
-    ['투표 참여', Object.keys(activity.votes).length],
-    ['작성한 의견', Object.values(activity.posts).reduce((count, posts) => count + posts.length, 0)]];
-  return <><div className="page-heading"><h1>내 학습</h1><p>현재 브라우저의 학습 기록입니다.</p></div>
-    <dl className="stats">{stats.map(([label, value]) => <div className="card" key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    <div className="section-heading"><h2>저장한 이슈</h2></div>
-    <IssueList issues={issues.filter(issue => activity.saved.includes(issue.id))} activity={activity} {...actions} />
-    <div className="section-heading"><h2>최근 학습 활동</h2></div>
-    <IssueList issues={issues.filter(issue => history.has(issue.id))} activity={activity} {...actions} />
-  </>;
-}
-
 function App() {
-  const [route, setRoute] = useState(readRoute);
+  const [route, setRoute] = useState(routeFromHash);
   const [data, setData] = useState(null);
   const [activity, setActivity] = useState(null);
   const [loadError, setLoadError] = useState('');
-  const [notice, setNotice] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [reload, setReload] = useState(0);
-  const [lookedUpIssue, setLookedUpIssue] = useState(null);
-  const inFlight = useRef(false);
-  const readAttempt = useRef(null);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     function navigate() {
-      setRoute(readRoute());
-      setNotice(null);
+      setRoute(routeFromHash());
       window.scrollTo(0, 0);
     }
     window.addEventListener('hashchange', navigate);
@@ -216,23 +393,12 @@ function App() {
       if (refreshing || (loaded && document.hidden)) return;
       refreshing = true;
       try {
-        const result = await request('/bootstrap', 'GET', undefined, controller.signal);
-        setData(current => {
-          if (current?.news.collected_at === result.news.collected_at) return current;
-          const { id } = readRoute();
-          const openIssue = current?.issues.find(item => item.id === id) ??
-            current?.archived_issues?.find(item => item.id === id);
-          if (openIssue && ![...result.issues, ...result.archived_issues].some(item => item.id === id)) {
-            return { ...result, archived_issues: [...result.archived_issues, openIssue] };
-          }
-          return result;
-        });
+        const result = await request('/bootstrap', { signal: controller.signal });
+        setData(result);
         if (!loaded) setActivity(result.activity);
         loaded = true;
-      } catch (error) {
-        if (!loaded && error.name !== 'AbortError') {
-          setLoadError('서버에 연결할 수 없습니다. FastAPI가 실행 중인지 확인해 주세요.');
-        }
+      } catch (failure) {
+        if (!loaded && failure.name !== 'AbortError') setLoadError(failure.message);
       } finally {
         refreshing = false;
       }
@@ -245,70 +411,31 @@ function App() {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [reload]);
+  }, [retry]);
 
-  async function mutate(path, body, { method = 'PUT', message = '', silent = false } = {}) {
-    if (inFlight.current) return false;
-    inFlight.current = true;
-    setBusy(true);
-    if (!silent) setNotice(null);
-    try {
-      setActivity(await request(path, method, body));
-      if (message) setNotice({ message });
-      return true;
-    } catch (error) {
-      setNotice({ message: error.message === 'Failed to fetch' ? '서버에 연결할 수 없습니다.' : error.message, error: true });
-      return false;
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
+  async function changeActivity(id, field, active) {
+    const latest = await request(`/articles/${id}/${field}`, { method: 'PUT', body: { active } });
+    setActivity(previous => ({ ...previous, [field]: latest[field] }));
   }
 
-  const knownIssue = route.page === 'issue' &&
-    (data?.issues.find(item => item.id === route.id) ?? data?.archived_issues?.find(item => item.id === route.id));
-  const isNewsRoute = route.page === 'issue' && /^news-[0-9a-f]{24}-[0-9a-f]{12}$/.test(route.id);
-  const canLookupIssue = Boolean(data && isNewsRoute && !knownIssue);
-  useEffect(() => {
-    if (!canLookupIssue) return;
-    const controller = new AbortController();
-    request(`/issues/${route.id}`, 'GET', undefined, controller.signal).then(result => {
-      setLookedUpIssue({ id: route.id, issue: result });
-    }).catch(error => {
-      if (error.name !== 'AbortError') setLookedUpIssue({ id: route.id });
-    });
-    return () => controller.abort();
-  }, [canLookupIssue, route.id]);
-  const issue = knownIssue || (canLookupIssue && lookedUpIssue?.id === route.id && lookedUpIssue.issue);
-  const lookingUp = canLookupIssue && lookedUpIssue?.id !== route.id;
-  useEffect(() => {
-    if (!issue || route.stage !== 'compare') {
-      readAttempt.current = null;
-    } else if (activity && !busy && !activity.read.includes(issue.id) && readAttempt.current !== issue.id) {
-      readAttempt.current = issue.id;
-      void mutate(`/issues/${issue.id}/read`, { active: true }, { silent: true });
-    }
-  }, [issue, route.stage, activity, busy]);
-
-  const actions = { activity, busy, mutate };
-  return <><header className="header"><div className="shell header-inner">
-    <a className="brand" href="#/home"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>FIN<span>SCENARIO</span></a>
-    <nav className="nav" aria-label="주 메뉴">{Object.entries(pages).map(([key, name]) =>
-      <a href={`#/${key}`} aria-current={route.page === key ? 'page' : undefined} key={key}>{name}</a>)}</nav>
-  </div></header>
+  const articleRoute = route.page === 'article' && articleId.test(route.id);
+  return <>
+    <header className="header"><div className="shell header-inner">
+      <a className="brand" href="#/home"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>FIN<span>SCENARIO</span></a>
+      <nav className="nav" aria-label="주 메뉴">{Object.entries(pages).map(([key, name]) =>
+        <a href={`#/${key}`} aria-current={route.page === key ? 'page' : undefined} key={key}>{name}</a>)}</nav>
+    </div></header>
     <main className="shell" id="main">
       {!data && (loadError ? <div className="card" role="alert"><p>{loadError}</p><button className="primary" onClick={() => {
-        setLoadError(''); setReload(value => value + 1);
-      }}>다시 연결</button></div> : <p role="status">이슈를 불러오는 중입니다.</p>)}
-      {notice && <p className={`notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
-      {data && route.page === 'home' && <Home data={data} />}
-      {data && ['issues', 'debates'].includes(route.page) && <Browse key={route.page} issues={data.issues} page={route.page} {...actions} />}
-      {data && route.page === 'me' && <Learning issues={[...data.issues, ...(data.archived_issues ?? [])]} {...actions} />}
-      {data && issue && <IssuePage issue={issue} route={route} {...actions} />}
-      {lookingUp && <p role="status">이전 뉴스 이슈를 불러오는 중입니다.</p>}
-      {data && !Object.hasOwn(pages, route.page) && !issue && !lookingUp && <div className="card"><h1>페이지를 찾을 수 없습니다.</h1><a href="#/issues">이슈 탐색</a></div>}
+        setLoadError(''); setRetry(value => value + 1);
+      }}>다시 연결</button></div> : <p role="status">기사를 불러오는 중입니다.</p>)}
+      {data && route.page === 'home' && <Home news={data.news} />}
+      {data && route.page === 'issues' && <Browse articles={data.news.articles} />}
+      {data && activity && route.page === 'me' && <Learning data={data} activity={activity} />}
+      {data && activity && articleRoute && <Article key={route.id} id={route.id} activity={activity} changeActivity={changeActivity} />}
+      {data && !articleRoute && !Object.hasOwn(pages, route.page) && <div className="card"><h1>페이지를 찾을 수 없습니다.</h1><a href="#/home">뉴스 목록</a></div>}
     </main>
-    <footer><div className="shell footer-inner"><strong>FINSCENARIO</strong><span>경제 시나리오 학습 · 학교 프로젝트</span></div></footer>
+    <footer><div className="shell footer-inner"><strong>FINSCENARIO</strong><span>뉴스 읽기 · 학교 프로젝트</span></div></footer>
   </>;
 }
 

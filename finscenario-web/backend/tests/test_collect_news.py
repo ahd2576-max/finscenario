@@ -12,6 +12,8 @@ from fastapi import HTTPException, Response
 from backend import main as web_api
 from backend.collect_news import collect_news, normalize_article, read_api_key
 from backend.main import read_news
+from backend.publisher import extract_article, fetch_publisher_article
+from backend.reading_report import make_report
 
 
 def article(title, url, published_at):
@@ -32,18 +34,23 @@ class CollectNewsTests(unittest.TestCase):
         )
         self.assertIsNone(normalized)
 
-    def test_collect_news_combines_categories_and_deduplicates_urls(self):
+    def test_collect_news_selects_learning_topics_and_deduplicates_articles(self):
         responses = [
             {"articles": [
-                article("경제 뉴스", "https://news.example/economy", "2026-11-29T15:00:00Z"),
-                article("중복 뉴스", "https://news.example/shared", "2026-11-30T02:00:00Z"),
-                article("이전 뉴스", "https://news.example/older", "2026-11-29T14:59:59Z"),
+                article("기준금리 동결의 의미", "https://news.example/economy", "2026-11-29T15:00:00Z"),
+                article("관세 인상이 수출에 미치는 영향", "https://news.example/shared", "2026-11-30T02:00:00Z"),
+                article("예전 기준금리 소식", "https://news.example/older", "2026-11-29T14:59:59Z"),
+                article("연예인 이혼에 재산분할 논란", "https://news.example/gossip", "2026-11-30T08:00:00Z"),
             ]},
             {"articles": [
-                article("시사 뉴스", "https://news.example/current", "2026-11-30T14:59:59Z"),
-                article("중복 뉴스", "https://news.example/shared", "2026-11-30T02:00:00Z"),
-                article("당일 뉴스", "https://news.example/today", "2026-11-30T15:00:00Z"),
+                article("전세가율과 전세보증금", "https://news.example/home", "2026-11-30T14:59:59Z"),
+                article("관세 인상이 수출에 미치는 영향", "https://news.example/shared", "2026-11-30T02:00:00Z"),
+                article("기준금리 동결의 의미", "https://news.example/reprint", "2026-11-30T03:00:00Z"),
+                article("회사채 토큰증권 발행 절차", "https://news.example/token", "2026-11-30T06:00:00Z"),
+                article("토큰증권은 코인과 어떻게 다른가", "https://news.example/token-related", "2026-11-30T07:00:00Z"),
+                article("당일 기준금리 발표", "https://news.example/today", "2026-11-30T15:00:00Z"),
             ]},
+            {"articles": []},
         ]
         mocked_responses = [
             BytesIO(json.dumps(response).encode("utf-8"))
@@ -57,18 +64,21 @@ class CollectNewsTests(unittest.TestCase):
         ):
             edition = collect_news("not-a-real-key", now=fixed_time)
 
-        for call in request.call_args_list:
+        for index, call in enumerate(request.call_args_list):
             sent_request = call.args[0]
-            query = parse_qs(urlsplit(sent_request.full_url).query)
+            url = urlsplit(sent_request.full_url)
+            query = parse_qs(url.query)
             self.assertEqual(query["from"], ["2026-11-29T15:00:00+00:00"])
             self.assertEqual(query["to"], ["2026-11-30T14:59:59.999+00:00"])
             self.assertNotIn("apikey", query)
             self.assertEqual(sent_request.get_header("X-api-key"), "not-a-real-key")
-        self.assertEqual(len(edition["articles"]), 3)
-        self.assertEqual(
-            [item["category"] for item in edition["articles"]],
-            ["시사", "경제", "경제"],
-        )
+            self.assertEqual(url.path, "/api/v4/top-headlines")
+            self.assertEqual(query["category"], ["business"])
+            self.assertEqual(query["page"], [str(index + 1)])
+        self.assertEqual(len(edition["articles"]), 4)
+        self.assertTrue(all(item["category"] == "경제" for item in edition["articles"]))
+        self.assertEqual({item["topic"] for item in edition["articles"]}, {"금리·물가", "환율·무역", "주거·가계", "금융·투자"})
+        self.assertEqual(sum("토큰증권" in item["title"] for item in edition["articles"]), 1)
         self.assertEqual(edition["news_date"], "2026-11-30")
         self.assertEqual(edition["collected_at"], "2026-12-01T09:00:00+09:00")
 
@@ -88,15 +98,56 @@ class CollectNewsTests(unittest.TestCase):
                 )
 
 
-class NewsLessonTests(unittest.IsolatedAsyncioTestCase):
-    async def test_new_edition_updates_lessons_and_preserves_existing_activity(self):
+class NewsReaderTests(unittest.IsolatedAsyncioTestCase):
+    def test_reading_report_excludes_asked_topic_but_keeps_related_sources(self):
+        sample = {"title": "OPEC+ 원유 생산 쿼터 동결", "topic": "산업·에너지", "description": "원유 수급과 가격 전망"}
+        reference = {"label": "공개 검색 자료", "url": "https://ko.wikipedia.org/wiki/Example"}
+        with patch("backend.reading_report.search_public_reference", return_value=reference) as search:
+            initial = make_report(sample, [])["sections"]
+            updated = make_report(sample, ["기사에서 원유 재고가 무슨 뜻인가요?"])["sections"]
+            chips = make_report({"title": "반도체 팹 증설과 과잉생산 우려", "topic": "산업·에너지"}, [])["sections"]
+        self.assertTrue(any("원유 재고" in item["heading"] for item in initial))
+        self.assertTrue(updated)
+        self.assertFalse(any("원유 재고" in item["heading"] for item in updated))
+        self.assertTrue(any("여유 생산능력" in item["heading"] for item in updated))
+        self.assertTrue(all(item["sources"][0]["url"].startswith("https://") and reference in item["sources"] for item in updated))
+        self.assertTrue(all("무슨 뜻" not in call.args[0] for call in search.call_args_list))
+        self.assertTrue(any("공급 과잉" in item["heading"] for item in chips))
+        self.assertFalse(any("원유" in item["heading"] for item in chips))
+
+    def test_publisher_body_uses_visible_paragraphs_and_respects_access_controls(self):
+        page = b'<html><body><aside>Sidebar</aside><article id="story"><p>First</p><p hidden>Hidden</p><p>Second</p></article></body></html>'
+        body, _ = extract_article(page, "utf-8", "https://example.org/", "//*[@id='story']")
+        self.assertEqual(body, "First\n\nSecond")
+        paid = page.replace(b'id="story"', b'id="story" class="paywall"')
+        self.assertEqual(extract_article(paid, "utf-8", "https://example.org/", "//*[@id='story']"), ("", ""))
+        item = {"url": "https://www.hani.co.kr/example", "content": "excerpt", "content_truncated": True}
+        with patch("backend.publisher.robots_for") as robots, patch("backend.publisher.download") as download:
+            robots.return_value.can_fetch.return_value = False
+            self.assertEqual(fetch_publisher_article(item), item)
+            download.assert_not_called()
+
+    def test_normalize_article_preserves_full_content_and_marks_excerpt(self):
+        raw = article("뉴스", "https://example.org/long", "2026-11-29T06:00:00Z")
+        raw["content"] = "첫 문단\n\n다음 문단"
+        full, _ = normalize_article(raw, "경제")
+        self.assertEqual(full["content"], raw["content"])
+        self.assertFalse(full["content_truncated"])
+        raw["content"] += "... [1,234 chars]"
+        partial, _ = normalize_article(raw, "경제")
+        self.assertEqual(partial["content"], full["content"])
+        self.assertTrue(partial["content_truncated"])
+
+    async def test_reader_retains_article_and_uses_its_body_for_chat(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             news_path = root / "news.json"
             with patch.object(web_api, "NEWS_FILE", news_path), patch.object(web_api, "DATABASE", root / "learning.sqlite3"):
                 async with web_api.lifespan(web_api.app):
                     def publish(title, url, day):
-                        item, _ = normalize_article(article(title, url, f"2026-11-{day}T06:00:00Z"), "경제")
+                        raw = article(title, url, f"2026-11-{day}T06:00:00Z")
+                        raw["content"] = f"{title}\n\n원문 둘째 문단입니다."
+                        item, _ = normalize_article(raw, "경제")
                         news_path.write_text(json.dumps({
                             "news_date": f"2026-11-{day}",
                             "collected_at": f"2026-11-{day}T18:00:00Z",
@@ -108,54 +159,29 @@ class NewsLessonTests(unittest.IsolatedAsyncioTestCase):
                     response = Response()
                     initial = web_api.bootstrap(response)
                     learner = response.headers["set-cookie"].split("=", 1)[1].split(";", 1)[0]
-                    self.assertEqual(len(initial["issues"]), 1)
-                    issue = initial["issues"][0]
-                    issue_id = issue["id"]
-                    self.assertEqual(issue["news_article_id"], first["id"])
-                    self.assertIn("공공 매입", issue["debate_question"])
-                    self.assertEqual(len(issue["scenarios"]), 3)
-                    self.assertEqual(initial["activity"]["counts"][issue_id], [0, 0, 0])
-                    web_api.save_issue(issue_id, web_api.Flag(active=True), learner)
-                    self.assertEqual(
-                        web_api.vote(issue_id, web_api.Ballot(scenario=1), learner)["counts"][issue_id], [0, 1, 0],
-                    )
-                    web_api.create_post(issue_id, web_api.Opinion(
-                        scenario=1, claim="지원 지역을 좁힙니다", evidence="지역별 임대료를 비교합니다",
-                        type="논리적 추론",
-                    ), learner)
-                    def add_legacy_activity(activity):
-                        activity["saved"].append("rates")
-                        activity["read"].append("chips")
-                        activity["votes"]["rates"] = 0
-                        activity["posts"]["chips"] = [{"id": "old-post"}]
-                        activity["helpful"].append("old-post")
-
-                    web_api.update_activity(learner, add_legacy_activity)
-
+                    first_id = first["id"]
+                    self.assertEqual(initial["news"]["articles"][0]["id"], first_id)
+                    self.assertNotIn("content", initial["news"]["articles"][0])
+                    self.assertEqual(web_api.get_article(first_id)["content"], first["content"])
+                    web_api.update_activity(first_id, "saved", web_api.Flag(active=True), learner)
                     publish("관세 인상과 수입 단가 변동", "https://example.org/trade", 29)
                     latest = web_api.bootstrap(Response(), learner)
-                    new_issue = latest["issues"][0]
-                    self.assertNotEqual(new_issue["id"], issue_id)
-                    self.assertIn("관세", new_issue["debate_question"])
-                    self.assertNotEqual(new_issue["scenarios"], issue["scenarios"])
-                    self.assertEqual(latest["archived_issues"], [issue])
-                    self.assertEqual(latest["activity"]["counts"][new_issue["id"]], [0, 0, 0])
-                    self.assertEqual(latest["activity"]["votes"][issue_id], 1)
-                    self.assertEqual(len(latest["activity"]["posts"][issue_id]), 1)
-                    self.assertEqual(web_api.get_issue(issue_id, Response()), issue)
-                    self.assertEqual(web_api.require_issue(issue_id), issue_id)
-                    self.assertEqual(latest["activity"]["saved"], [issue_id])
-                    self.assertEqual(latest["activity"]["read"], [])
-                    self.assertEqual(latest["activity"]["votes"], {issue_id: 1})
-                    self.assertEqual(set(latest["activity"]["posts"]), {issue_id})
-                    self.assertEqual(latest["activity"]["helpful"], [])
-                    for old_id in ("rates", "chips"):
-                        with self.assertRaises(HTTPException) as removed:
-                            web_api.get_issue(old_id, Response())
-                        self.assertEqual(removed.exception.status_code, 404)
+                    self.assertEqual(latest["archived_articles"][0]["id"], first_id)
+                    self.assertEqual(latest["activity"]["saved"], [first_id])
+                    self.assertEqual(web_api.reading_activity({"saved": [f"news-{first_id}-{'a' * 12}", "rates"]})["saved"], [first_id])
+                    question = web_api.ReaderQuestion(question="공공 매입이 무엇인가요?", selection="공공 매입")
+                    with patch.object(web_api.reader, "answer", return_value="공공기관이 사들이는 것입니다.") as answer:
+                        reply = web_api.explain_article(first_id, question, learner, Response())
+                    self.assertEqual(reply["answer"], "공공기관이 사들이는 것입니다.")
+                    answer.assert_called_once_with(first, question.question, "공공 매입", [])
+                    pasted = web_api.ReaderQuestion(question="이 문장이 무슨 뜻인가요?", pasted_text="직접 붙여넣은 글입니다.")
+                    with patch.object(web_api.reader, "answer", return_value="설명") as answer:
+                        web_api.explain_article(first_id, pasted, learner, Response())
+                    self.assertEqual(answer.call_args.args[0]["content"], pasted.pasted_text)
+                    self.assertEqual(web_api.get_article(first_id)["content"], first["content"])
                     with self.assertRaises(HTTPException) as raised:
-                        web_api.set_closed(new_issue["id"], web_api.Flag(active=True), learner)
-                    self.assertEqual(raised.exception.status_code, 409)
+                        web_api.get_article("rates")
+                    self.assertEqual(raised.exception.status_code, 404)
 
 
 if __name__ == "__main__":

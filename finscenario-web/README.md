@@ -1,72 +1,42 @@
-# FINSCENARIO · React + FastAPI
+# FINSCENARIO · 뉴스 읽기
 
-경제 이슈 탐색, 시나리오 비교, 토론·투표, 파급효과 분석을 제공하는 학교 프로젝트입니다. React가 `/api`로 요청하면 Python FastAPI가 이슈와 학습 기록을 처리합니다.
+React 화면과 FastAPI로 전날의 한국어 뉴스를 읽고, **뉴스 안경**에 단어나 문장의 의미를 질문할 수 있습니다. 데스크톱에서 질문창은 기사 오른쪽에 고정되고 작은 화면에서는 본문 아래에 표시됩니다. 기사 하단의 배경 리포트는 공개 참고 자료를 검색하고 대화에서 질문한 개념과 겹치지 않는 항목을 정리합니다. 로컬 수집기는 지원되는 언론사의 공개 페이지에서 본문을 읽어 요약 없이 표시합니다. 원문을 읽어 올 수 없는 기사에서는 언론사 링크로 이동한 뒤 본문을 복사해 이 화면에 붙여넣을 수 있습니다.
 
-## GitHub에서 내려받고 수정하기
+## 로컬 실행
 
-```powershell
-git clone --branch react-fastapi https://github.com/ahd2576-max/finscenario.git
-cd finscenario\finscenario-web
-```
-
-처음 실행하기 전에 아래 **소스 수정 및 다시 빌드** 절의 React 빌드 명령을 실행합니다. 빌드가 끝나면 `cd ..`로 `finscenario-web` 폴더에 돌아와 **팀원용 실행** 절의 Python 명령을 실행합니다.
-
-저장소 쓰기 권한이 있는 팀원은 `react-fastapi`에서 작업용 브랜치를 만들어 수정한 뒤, `react-fastapi`를 대상으로 Pull Request를 열면 됩니다. 쓰기 권한이 없는 팀원은 GitHub에서 저장소를 포크하고, 자신의 포크에 수정 사항을 푸시한 뒤 원본 `react-fastapi`로 Pull Request를 열 수 있습니다.
-
-## 팀원용 실행
-
-공유 ZIP을 풀고 `backend` 폴더가 있는 위치에서 PowerShell 명령을 실행합니다. 공유 ZIP에는 빌드된 React 화면이 포함되어 있어 이 단계에는 Python 3.10 이상이 필요합니다.
+Windows PowerShell에서 `finscenario-web` 폴더를 기준으로 실행합니다.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+Push-Location frontend
+npm.cmd ci
+npm.cmd run build
+Pop-Location
 .\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-- 앱 주소는 `http://127.0.0.1:8000/`입니다.
-- FastAPI 문서는 `http://127.0.0.1:8000/docs`에 있습니다.
-- 실행을 종료하려면 PowerShell에서 `Ctrl+C`를 누릅니다.
+Node.js 22.12 이상이 필요합니다. 화면은 `http://127.0.0.1:8000/`에서 열립니다. **내 학습**의 읽기·저장 기록은 브라우저별로 SQLite에 저장됩니다.
 
-## 소스 수정 및 다시 빌드
+## 뉴스 안경
 
-React 화면은 `frontend/src`, API는 `backend/main.py`, 이슈 콘텐츠는 `backend/issues.py`에 있습니다. 소스만 받은 경우 또는 React를 수정한 경우 Node.js 22.12 이상을 설치한 뒤 `frontend`에서 실행합니다.
+챗봇은 로컬 llama.cpp 서버와 Qwen3 모델을 사용합니다. 해당 프로젝트의 저장소 루트를 기준으로 아래 위치에 준비하면 첫 질문에 FastAPI가 모델을 실행합니다.
 
-```powershell
-cd frontend
-npm.cmd ci
-npm.cmd run build
-```
+- [llama.cpp Windows CPU 릴리스](https://github.com/ggml-org/llama.cpp/releases)에서 받은 압축을 `.local-tools/reader-runtime/`에 풉니다.
+- [Qwen3-4B Q4_K_M 모델](https://huggingface.co/Qwen/Qwen3-4B-GGUF) 파일을 `.local-tools/reader-model/qwen3-4b.gguf`에 둡니다. 가벼운 모델이 필요하면 [Qwen3-1.7B Q4_K_M 모델](https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF)을 같은 폴더의 `qwen3-1.7b.gguf`로 사용할 수 있습니다.
 
-빌드가 끝나면 프로젝트 최상위 폴더에서 FastAPI를 시작합니다. 서버가 이미 실행 중이면 다시 시작합니다. 화면을 수정하면서 확인할 때는 FastAPI를 8000번 포트에서 실행해 둔 상태에서 별도 PowerShell의 `frontend` 폴더에서 `npm.cmd run dev`를 실행합니다. Vite가 표시하는 로컬 주소로 접속하면 `/api` 요청이 FastAPI로 전달됩니다.
+질문과 답변은 페이지를 열어 둔 동안 유지되며 모델 호출에는 인터넷 연결이나 외부 API 키가 필요하지 않습니다.
 
-## 학습 기록
+## 뉴스 갱신
 
-- 이슈 조회는 `GET /api/bootstrap`에서 시작합니다. 저장, 읽음, 의견, 반론, 유용한 근거, 투표는 FastAPI가 검증하고 `backend/data/learning.sqlite3`에 저장합니다.
-- 학습 기록은 브라우저 쿠키로 구분합니다. 같은 브라우저와 주소에서는 새로고침하거나 서버를 다시 시작해도 기록이 유지됩니다. 쿠키를 지우거나 다른 브라우저에서 접속하면 별도 기록이 생성됩니다.
-- 토론 의견과 투표 결과는 브라우저별 학습 기록입니다. 뉴스 기사마다 해당 브라우저에서 선택한 한 표를 집계합니다.
-
-## 오늘의 뉴스 화두
-
-홈 화면의 **오늘의 뉴스 화두**는 한국시간 기준 전날에 발행된 GNews의 한국어 경제·일반 헤드라인을 보여줍니다. 무료 플랜에는 12시간 지연이 있어 오전 9시 수집 시 전날 오후 9시 이후 기사가 빠질 수 있습니다. 기사 제목·소개·출처 링크를 표시합니다.
-
-기사 제목과 소개에 따라 토론 질문과 세 가지 비교 시나리오를 만듭니다. 기사 카드에서 시나리오 비교와 토론·투표로 바로 이동할 수 있습니다. 뉴스와 연결된 학습 자료는 같은 편집판을 사용하며, 이전에 저장하거나 참여한 이슈는 **내 학습**에서 다시 열 수 있습니다.
-
-### API 키 설정
-
-1. [GNews에 가입](https://gnews.io/register)하고 대시보드에서 API 키를 발급받습니다.
-2. GitHub 저장소의 **Settings → Secrets and variables → Actions → New repository secret**에서 이름을 `GNEWS_API_KEY`로, 값은 발급받은 키로 저장합니다. 키를 코드나 커밋에 넣지 마세요.
-3. 저장소 기본 브랜치에 워크플로를 올린 뒤 **Actions → Morning GNews update → Run workflow**로 최초 수집을 실행합니다. 수집 결과는 `backend/data/news.json`에 반영됩니다. 커밋 권한 오류가 나면 **Settings → Actions → General → Workflow permissions**에서 쓰기 권한을 허용하세요.
-
-수동으로 수집하려면 `finscenario-web` 폴더에서 PowerShell로 실행합니다.
+로컬에서는 `GNEWS_API_KEY`를 환경 변수로 설정하거나 키가 저장된 `.env` 파일을 지정해서 수집합니다. 아래 예시는 `.env`가 Git 저장소의 상위 작업 폴더에 있을 때 사용합니다.
 
 ```powershell
-$env:GNEWS_API_KEY = "발급받은 키"
-python -m backend.collect_news
-Remove-Item Env:GNEWS_API_KEY
+python -m backend.collect_news --env-file ..\..\.env
 ```
 
-상위 작업 폴더의 `.env`를 사용하는 로컬 설치에서는 `finscenario-web` 폴더에서 `python -m backend.collect_news --env-file ..\..\.env`로 같은 작업을 실행할 수 있습니다.
+수집기는 한국시간 기준 전날의 경제 헤드라인 여러 페이지에서 경제 개념을 배울 수 있는 기사 최대 10건을 골라 `backend/data/news.local.json`에 저장합니다. 금리·물가, 환율·무역, 금융·투자, 산업·에너지, 재정·일자리, 주거·가계 분야를 골고루 살핍니다. GNews 무료 플랜은 본문을 최대 250자로 잘라서 제공하며 발행 기사 제공이 12시간 지연됩니다. [GNews 응답 형식](https://docs.gnews.io/json-response)
 
-수집기는 GNews의 `business`와 `general` 헤드라인을 각각 한국어·한국 설정으로 요청해 중복을 제거하고 최신순으로 최대 10건을 저장합니다. 한 요청이라도 실패하거나 유효한 기사가 없으면 기존 편집판을 유지합니다.
+기존 목록의 공개 원문만 다시 읽으려면 `python -m backend.collect_news --refresh-body`를 사용합니다. 수집기는 접근 규칙과 유료 열람 제한을 확인하며, 이 PC에 저장된 본문을 유지합니다.
 
-기본 브랜치에 등록된 워크플로는 매일 **한국시간 오전 9시**를 목표로 실행합니다 (`00:00 UTC`). GitHub Actions 예약 작업은 부하에 따라 지연될 수 있습니다. 새 편집판은 저장소에 커밋되므로, 배포된 사이트에 반영하려면 호스팅 환경이 해당 저장소의 변경 사항을 다시 배포하거나 동기화해야 합니다.
+GitHub Actions는 저장소 시크릿 `GNEWS_API_KEY`를 사용합니다. 기본 브랜치에서 매일 오전 9시(KST)를 목표로 실행하고, 기사 본문 필드를 제외한 기사 정보를 `backend/data/news.json`에 커밋합니다. 배포 서버에서 본문까지 읽으려면 서버에서 로컬 수집기를 실행해 그 결과를 사용합니다.

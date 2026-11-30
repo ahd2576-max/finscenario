@@ -1,19 +1,19 @@
 import json
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
-from uuid import uuid4
 
 from fastapi import APIRouter, Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, StrictBool, StrictInt, model_validator
+from pydantic import BaseModel, Field, StrictBool, StringConstraints
 
-from .news_lessons import build_news_issue
+from .reader_ai import LocalReader, ReaderBusy
+from .reading_report import make_report
 
 
 BASE = Path(__file__).resolve().parent
@@ -21,88 +21,112 @@ DATABASE = Path(os.environ.get("FINSCENARIO_DB", BASE / "data" / "learning.sqlit
 FRONTEND = BASE.parent / "frontend" / "dist"
 NEWS_FILE = BASE / "data" / "news.json"
 COOKIE = "finscenario_learner"
-EvidenceType = Literal["공식 통계", "언론 보도", "전문가 의견", "경제적 인과관계", "논리적 추론", "개인 경험"]
-Scenario = Annotated[StrictInt, Field(ge=0, le=2)]
-Claim = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=140)]
-Evidence = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
-Notes = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1500)]
+ARTICLE_ID = re.compile(r"[0-9a-f]{24}")
+LEGACY_ISSUE = re.compile(r"news-([0-9a-f]{24})-[0-9a-f]{12}")
+ReaderText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
+reader = LocalReader()
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: ReaderText
+
+
+class ReaderQuestion(BaseModel):
+    question: ReaderText
+    selection: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
+    history: list[ChatMessage] = Field(default_factory=list, max_length=6)
+    pasted_text: Annotated[str, StringConstraints(strip_whitespace=True, max_length=64000)] = ""
 
 
 class Flag(BaseModel):
     active: StrictBool
 
 
-class Ballot(BaseModel):
-    model_config = ConfigDict(strict=True)
-    scenario: Scenario
-
-
-class Opinion(BaseModel):
-    model_config = ConfigDict(strict=True)
-    scenario: Scenario | Literal["new"]
-    claim: Claim
-    evidence: Evidence
-    type: EvidenceType
-    source: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
-    external: bool = False
-    risk: Notes = ""
-    condition: Notes = ""
-    change: Notes = ""
-    parent: Annotated[str, StringConstraints(max_length=64)] | None = None
-
-    @model_validator(mode="after")
-    def verify_source(self):
-        if self.external or self.source:
-            try:
-                parsed = urlsplit(self.source)
-                valid = (
-                    parsed.scheme in ("http", "https") and parsed.hostname
-                    and "\\" not in self.source
-                    and not any(char.isspace() or ord(char) < 32 for char in self.source)
-                )
-                parsed.port
-            except ValueError:
-                valid = False
-            if not valid:
-                raise ValueError("자료 출처에 올바른 HTTP 또는 HTTPS 주소를 입력해 주세요.")
-        return self
+class ReportRequest(BaseModel):
+    questions: list[ReaderText] = Field(default_factory=list, max_length=8)
 
 
 def read_news():
-    try:
-        edition = json.loads(NEWS_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    editions = []
+    for path in (NEWS_FILE, NEWS_FILE.with_name("news.local.json")):
+        try:
+            edition = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            raise HTTPException(503, "뉴스 목록을 읽을 수 없습니다.") from None
+        if not isinstance(edition, dict) or not isinstance(edition.get("articles"), list) or not isinstance(edition.get("collected_at"), str):
+            raise HTTPException(503, "뉴스 목록 형식이 올바르지 않습니다.")
+        editions.append(edition)
+    if not editions:
         return {"provider": "GNews", "collected_at": None, "articles": []}
-    except (OSError, json.JSONDecodeError) as exc:
-        raise HTTPException(503, "뉴스 편집판을 읽을 수 없습니다.") from exc
-
-    if (not isinstance(edition, dict)
-            or not isinstance(edition.get("articles"), list)
-            or not isinstance(edition.get("collected_at"), str)):
-        raise HTTPException(503, "뉴스 편집판 형식이 올바르지 않습니다.")
-    return edition
+    # Both collectors emit Korean time. Prefer the local copy on a tie.
+    return max(reversed(editions), key=lambda edition: edition["collected_at"])
 
 
-def empty_activity():
-    return {"saved": [], "read": [], "votes": {}, "closed": [], "posts": {}, "helpful": []}
+def article_id(value):
+    if ARTICLE_ID.fullmatch(value):
+        return value
+    match = LEGACY_ISSUE.fullmatch(value)
+    return match.group(1) if match else None
 
 
-def view(activity, news_issues=()):
-    votes = {issue_id: vote for issue_id, vote in activity["votes"].items() if issue_id.startswith("news-")}
-    posts = {issue_id: entries for issue_id, entries in activity["posts"].items() if issue_id.startswith("news-")}
-    post_ids = {post["id"] for entries in posts.values() for post in entries}
-    counts = {
-        issue_id: [int(votes.get(issue_id) == index) for index in range(3)]
-        for issue_id in {issue["id"] for issue in news_issues} | votes.keys()
-    }
+def reading_activity(activity):
     return {
-        **{field: [issue_id for issue_id in activity[field] if issue_id.startswith("news-")]
-           for field in ("saved", "read", "closed")},
-        "votes": votes,
-        "posts": posts,
-        "helpful": [post_id for post_id in activity["helpful"] if post_id in post_ids],
-        "counts": counts,
+        field: list(dict.fromkeys(id for value in activity.get(field, []) if (id := article_id(value))))
+        for field in ("saved", "read")
     }
+
+
+def list_entry(article):
+    return {**{key: article.get(key) for key in ("id", "category", "topic", "title", "source", "published_at", "image")},
+            "body_available": bool(article.get("content") and not article.get("content_truncated"))}
+
+
+def archive_current(connection, articles):
+    current = {article["id"]: article for article in articles}
+    stored = dict(connection.execute(
+        "SELECT id, details FROM news_articles WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(list(current)),),
+    ))
+    pending = []
+    for id, article in current.items():
+        saved = json.loads(stored[id]) if id in stored else {}
+        if (not article.get("content") or article.get("content_truncated")) and saved.get("content"):
+            if article["title"] == saved.get("title"):
+                if not article.get("content") or not saved.get("content_truncated"):
+                    article = {**article, **{field: saved.get(field) for field in ("content", "content_truncated", "content_source")}}
+        details = json.dumps(article, ensure_ascii=False)
+        if details != stored.get(id):
+            pending.append((id, details))
+    if pending:
+        connection.executemany(
+            "INSERT INTO news_articles VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET details = excluded.details",
+            pending,
+        )
+
+
+def migrate_legacy_articles(connection):
+    if not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'news_issues'",
+    ).fetchone():
+        return
+    rows = connection.execute(
+        "SELECT old.id, old.details FROM news_issues AS old LEFT JOIN news_articles AS article "
+        "ON article.id = substr(old.id, 6, 24) WHERE article.id IS NULL ORDER BY old.rowid DESC",
+    ).fetchall()
+    for old_id, details in rows:
+        issue = json.loads(details)
+        id = article_id(old_id)
+        if id is None:
+            continue
+        source, url, _ = issue["source"]
+        reported = next(iter(issue.get("facts", [])), "")
+        description = reported.removeprefix(f"{source} 보도: ")
+        article = {"id": id, "title": issue["title"], "category": issue["category"], "source": source,
+                   "url": url, "description": "" if description == issue["title"] else description}
+        connection.execute("INSERT OR IGNORE INTO news_articles VALUES (?, ?)", (id, json.dumps(article, ensure_ascii=False)))
 
 
 def read_activity(connection, learner):
@@ -110,40 +134,10 @@ def read_activity(connection, learner):
     return json.loads(row[0]) if row else None
 
 
-def update_activity(learner, change):
-    with closing(sqlite3.connect(DATABASE)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        activity = read_activity(connection, learner)
-        if activity is None:
-            raise HTTPException(401, "페이지를 새로고침해 학습을 시작해 주세요.")
-        change(activity)
-        connection.execute("UPDATE learners SET activity = ? WHERE id = ?", (json.dumps(activity), learner))
-    return view(activity)
-
-
 def require_learner(finscenario_learner: Annotated[str | None, Cookie(max_length=64)] = None):
     if not finscenario_learner:
-        raise HTTPException(401, "페이지를 새로고침해 학습을 시작해 주세요.")
+        raise HTTPException(401, "페이지를 새로고침해 주세요.")
     return finscenario_learner
-
-
-def require_issue(issue_id: str):
-    if issue_id.startswith("news-"):
-        with closing(sqlite3.connect(DATABASE)) as connection:
-            if connection.execute("SELECT 1 FROM news_issues WHERE id = ?", (issue_id,)).fetchone():
-                return issue_id
-    raise HTTPException(404, "이슈를 찾을 수 없습니다.")
-
-
-def set_flag(items, value, active):
-    if active and value not in items:
-        items.append(value)
-    if not active and value in items:
-        items.remove(value)
-
-
-def post_exists(activity, issue_id, post_id):
-    return any(post["id"] == post_id for post in activity["posts"].get(issue_id, []))
 
 
 @asynccontextmanager
@@ -151,110 +145,108 @@ async def lifespan(app):
     DATABASE.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(DATABASE)) as connection, connection:
         connection.execute("CREATE TABLE IF NOT EXISTS learners (id TEXT PRIMARY KEY, activity TEXT NOT NULL)")
-        connection.execute("CREATE TABLE IF NOT EXISTS news_issues (id TEXT PRIMARY KEY, details TEXT NOT NULL)")
-    yield
+        connection.execute("CREATE TABLE IF NOT EXISTS news_articles (id TEXT PRIMARY KEY, details TEXT NOT NULL)")
+        migrate_legacy_articles(connection)
+    try:
+        yield
+    finally:
+        reader.stop()
 
 
 app = FastAPI(title="FINSCENARIO API", lifespan=lifespan)
 api = APIRouter(prefix="/api")
 Learner = Annotated[str, Depends(require_learner)]
-IssueId = Annotated[str, Depends(require_issue)]
 
 
 @api.get("/bootstrap")
 def bootstrap(response: Response, finscenario_learner: Annotated[str | None, Cookie(max_length=64)] = None):
     news = read_news()
-    news_issues = [issue for article in news["articles"] if (issue := build_news_issue(article)) is not None]
     with closing(sqlite3.connect(DATABASE)) as connection, connection:
-        # Store the presented version so saved discussions remain accessible
-        # after the daily feed changes.
-        missing = [issue for issue in news_issues if not connection.execute(
-            "SELECT 1 FROM news_issues WHERE id = ?", (issue["id"],),
-        ).fetchone()]
-        if missing:
-            connection.executemany(
-                "INSERT OR IGNORE INTO news_issues VALUES (?, ?)",
-                [(issue["id"], json.dumps(issue, ensure_ascii=False)) for issue in missing],
-            )
-        activity = read_activity(connection, finscenario_learner)
-        if activity is None:
+        archive_current(connection, news["articles"])
+        stored = read_activity(connection, finscenario_learner)
+        if stored is None:
             learner = secrets.token_urlsafe(32)
-            activity = empty_activity()
-            connection.execute("INSERT INTO learners VALUES (?, ?)", (learner, json.dumps(activity)))
+            stored = {"saved": [], "read": []}
+            connection.execute("INSERT INTO learners VALUES (?, ?)", (learner, json.dumps(stored)))
             response.set_cookie(COOKIE, learner, httponly=True, samesite="lax", max_age=365 * 24 * 3600,
                                 secure=os.environ.get("FINSCENARIO_SECURE_COOKIE") == "1")
-        active_ids = {issue["id"] for issue in news_issues}
-        history = (set(activity["saved"]) | set(activity["read"]) | set(activity["closed"])
-                   | activity["votes"].keys() | activity["posts"].keys())
-        archived_ids = sorted(issue_id for issue_id in history - active_ids if issue_id.startswith("news-"))
-        archived_issues = [json.loads(details) for (details,) in connection.execute(
-            "SELECT details FROM news_issues WHERE id IN (SELECT value FROM json_each(?))",
-            (json.dumps(archived_ids),),
+        activity = reading_activity(stored)
+        past = (set(activity["saved"]) | set(activity["read"])) - {item["id"] for item in news["articles"]}
+        archive = [list_entry(json.loads(details)) for (details,) in connection.execute(
+            "SELECT details FROM news_articles WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(past)),),
         )]
     response.headers["Cache-Control"] = "no-store"
-    return {"issues": news_issues,
-            "archived_issues": archived_issues, "news": news, "activity": view(activity, news_issues)}
+    return {"news": {**news, "articles": [list_entry(item) for item in news["articles"]]},
+            "archived_articles": archive, "activity": activity}
 
 
-@api.get("/issues/{issue_id}")
-def get_issue(issue_id: str, response: Response):
+def get_article(id: str):
+    if not ARTICLE_ID.fullmatch(id):
+        raise HTTPException(404, "기사를 찾을 수 없습니다.")
+    current = next((item for item in read_news()["articles"] if item["id"] == id), None)
+    if current is not None and current.get("content") and not current.get("content_truncated"):
+        return current
     with closing(sqlite3.connect(DATABASE)) as connection:
-        row = connection.execute("SELECT details FROM news_issues WHERE id = ?", (issue_id,)).fetchone()
-    if row is None:
-        raise HTTPException(404, "이슈를 찾을 수 없습니다.")
+        row = connection.execute("SELECT details FROM news_articles WHERE id = ?", (id,)).fetchone()
+    if row:
+        archived = json.loads(row[0])
+        if current is None or (archived.get("content") and archived.get("title") == current["title"]
+                               and (not current.get("content") or not archived.get("content_truncated"))):
+            return archived
+    if current is not None:
+        return current
+    raise HTTPException(404, "기사를 찾을 수 없습니다.")
+
+
+@api.get("/articles/{id}")
+def article_details(id: str, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return json.loads(row[0])
+    return get_article(id)
 
 
-@api.put("/issues/{issue_id}/saved")
-def save_issue(issue_id: IssueId, payload: Flag, learner: Learner):
-    return update_activity(learner, lambda activity: set_flag(activity["saved"], issue_id, payload.active))
+@api.put("/articles/{id}/{field}")
+def update_activity(id: str, field: Literal["saved", "read"], payload: Flag, learner: Learner):
+    article = get_article(id)
+    with closing(sqlite3.connect(DATABASE)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        stored = read_activity(connection, learner)
+        if stored is None:
+            raise HTTPException(401, "페이지를 새로고침해 주세요.")
+        archive_current(connection, [article])
+        activity = reading_activity(stored)
+        ids = activity[field]
+        if payload.active and id not in ids:
+            ids.append(id)
+        if not payload.active and id in ids:
+            ids.remove(id)
+        connection.execute("UPDATE learners SET activity = ? WHERE id = ?", (json.dumps({**stored, **activity}), learner))
+    return activity
 
 
-@api.put("/issues/{issue_id}/read")
-def mark_read(issue_id: IssueId, payload: Flag, learner: Learner):
-    return update_activity(learner, lambda activity: set_flag(activity["read"], issue_id, payload.active))
+@api.post("/articles/{id}/chat")
+def explain_article(id: str, payload: ReaderQuestion, learner: Learner, response: Response):
+    article = get_article(id)
+    with closing(sqlite3.connect(DATABASE)) as connection:
+        if read_activity(connection, learner) is None:
+            raise HTTPException(401, "페이지를 새로고침해 주세요.")
+    try:
+        if payload.pasted_text:
+            article = {**article, "content": payload.pasted_text, "content_truncated": False, "content_source": "pasted"}
+        reply = reader.answer(article, payload.question, payload.selection,
+                              [message.model_dump() for message in payload.history])
+    except ReaderBusy as error:
+        raise HTTPException(429, str(error)) from None
+    except RuntimeError as error:
+        raise HTTPException(503, str(error)) from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"answer": reply}
 
 
-@api.put("/issues/{issue_id}/vote")
-def vote(issue_id: IssueId, payload: Ballot, learner: Learner):
-    def change(activity):
-        if issue_id in activity["closed"]:
-            raise HTTPException(409, "마감된 투표입니다.")
-        activity["votes"][issue_id] = payload.scenario
-
-    return update_activity(learner, change)
-
-
-@api.put("/issues/{issue_id}/closed")
-def set_closed(issue_id: IssueId, payload: Flag, learner: Learner):
-    def change(activity):
-        if payload.active and issue_id not in activity["votes"]:
-            raise HTTPException(409, "시나리오에 투표한 뒤 결과를 확정해 주세요.")
-        set_flag(activity["closed"], issue_id, payload.active)
-
-    return update_activity(learner, change)
-
-
-@api.post("/issues/{issue_id}/posts", status_code=201)
-def create_post(issue_id: IssueId, payload: Opinion, learner: Learner):
-    def change(activity):
-        if payload.parent is not None and not post_exists(activity, issue_id, payload.parent):
-            raise HTTPException(404, "반론 대상을 찾을 수 없습니다.")
-        post = payload.model_dump(exclude={"external"})
-        activity["posts"].setdefault(issue_id, []).insert(0, {"id": uuid4().hex, **post})
-
-    return update_activity(learner, change)
-
-
-@api.put("/issues/{issue_id}/posts/{post_id}/helpful")
-def mark_helpful(issue_id: IssueId, post_id: str, payload: Flag, learner: Learner):
-    def change(activity):
-        if not post_exists(activity, issue_id, post_id):
-            raise HTTPException(404, "의견을 찾을 수 없습니다.")
-        set_flag(activity["helpful"], post_id, payload.active)
-
-    return update_activity(learner, change)
+@api.post("/articles/{id}/reading-report")
+def reading_report(id: str, payload: ReportRequest, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return make_report(get_article(id), payload.questions)
 
 
 app.include_router(api)
@@ -270,5 +262,5 @@ if (FRONTEND / "images").is_dir():
 def index():
     path = FRONTEND / "index.html"
     if not path.is_file():
-        raise HTTPException(503, "React 화면을 먼저 빌드해 주세요. API 문서는 /docs에서 확인할 수 있습니다.")
+        raise HTTPException(503, "React 화면을 먼저 빌드해 주세요.")
     return FileResponse(path)

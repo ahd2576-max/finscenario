@@ -2,5 +2,6 @@ __pycache__/
 .venv/
 backend/data/*.sqlite3*
 backend/data/*.tmp
+backend/data/news.local.json
 frontend/node_modules/
 frontend/dist/
