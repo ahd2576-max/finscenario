@@ -8,6 +8,7 @@ from difflib import SequenceMatcher
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from unicodedata import normalize
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -42,6 +43,14 @@ TOPICS = {
                  "주거비", "주택담보", "청약", "전세가율", "집값", "분양가", "종부세", "종합부동산세"),
 }
 PERSONAL_NEWS = re.compile(r"재산분할|이혼|열애|청혼|드라마|예능|리마스터|연예|운세|부고")
+PERSON_ROLE = r"(?:대통령|부통령|부총리|총리|장관|차관|의원|당대표|원내대표|위원장|후보|부총재|총재|부회장|회장|사장|CEO)"
+ROLE_END = r"(?=$|[^\w]|[이가은는의을를도](?=$|[^\w]))"
+PERSON_HEADLINE = re.compile(
+    rf"^(?:[가-힣一-龯]\s*|(?:[가-힣]{{2,8}}\s+){{0,3}}){PERSON_ROLE}{ROLE_END}", re.IGNORECASE,
+)
+PERSON_INTRO = re.compile(
+    rf"^([가-힣]{{2,6}}(?:[ \t]+[가-힣]{{1,6}}){{0,2}})[ \t]+{PERSON_ROLE}{ROLE_END}", re.IGNORECASE,
+)
 EXPLANATORY = re.compile(r"왜|어떻게|무슨뜻|쉽게|원리|배경|의미|쟁점|영향|전망|분석|제도|정책|비교")
 SENSATIONAL = re.compile(r"어쩌나|날아갔다|대박|급등주|혼자다른나라|전권|인사권")
 SHARED_STORIES = ("공공매입", "토큰증권", "opec")
@@ -148,10 +157,25 @@ def compact(text):
     return re.sub(r"[^\w]", "", text.casefold())
 
 
+def person_led(article):
+    title = normalize("NFKC", article["title"])
+    title = re.sub(r"^(?:\[[^\]]+\]\s*)+", "", title).lstrip("\"'“‘「『 ")
+    if PERSON_HEADLINE.match(title):
+        return True
+
+    # A headline can name the speaker without their title, then give the role in the lead.
+    intro = PERSON_INTRO.match(normalize("NFKC", article["description"]))
+    if intro is None:
+        return False
+    name = intro[1]
+    return re.match(rf"^{re.escape(name)}{ROLE_END}", title) is not None
+
+
 def learning_priority(article):
     title = compact(article["title"])
     description = compact(article["description"])
-    if PERSONAL_NEWS.search(title) or article["title"].startswith(("[단상]", "[인사]", "[사설]", "[기고]", "[칼럼]")):
+    if (PERSONAL_NEWS.search(title) or person_led(article)
+            or article["title"].startswith(("[단상]", "[인사]", "[사설]", "[기고]", "[칼럼]"))):
         return None
     scores = {
         topic: 5 * sum(term in title for term in terms)

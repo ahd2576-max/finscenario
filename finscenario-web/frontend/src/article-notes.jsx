@@ -88,10 +88,34 @@ export function useArticleNotes(id) {
   return { notes, automatic, feedback, toggleAutomatic, addQuote, writeNote, removeNote };
 }
 
-export function ArticleNotes({ memo, selection }) {
+function downloadNotes(article, notes) {
+  const title = article.title || '기사';
+  const filenameTitle = Array.from(title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim())
+    .slice(0, 60).join('').replace(/[. ]+$/, '') || '기사';
+  const header = [title, article.source && `출처: ${article.source}`, article.url && `원문: ${article.url}`]
+    .filter(Boolean).join('\n');
+  const entries = notes.map((note, index) => [
+    `${index + 1}. ${note.quote ? '본문 인용' : '내 메모'}`, note.quote, note.text,
+  ].filter(Boolean).join('\n'));
+  const content = [header, ...entries].join('\n\n').replace(/\r\n|\r|\n/g, '\r\n') + '\r\n';
+  const url = URL.createObjectURL(new Blob(['\ufeff', content], { type: 'text/plain;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `Ask me 메모 - ${filenameTitle}.txt`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function ArticleNotes({ article, memo, selection }) {
   const [draft, setDraft] = useState('');
   return <section className="reader-notes" aria-labelledby="reader-notes-title">
-    <h2 id="reader-notes-title" tabIndex={-1}>내 메모</h2>
+    <div className="notes-heading">
+      <h2 id="reader-notes-title" tabIndex={-1}>내 메모</h2>
+      <button type="button" className="secondary" disabled={!memo.notes.length}
+        onClick={() => downloadNotes(article, memo.notes)}>메모 파일로 저장</button>
+    </div>
     <label className="notes-toggle">
       <input type="checkbox" checked={memo.automatic} onChange={event => memo.toggleAutomatic(event.target.checked)} />
       본문 드래그 자동 저장

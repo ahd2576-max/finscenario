@@ -170,8 +170,8 @@ function Chat({ id, selection, useSelection, draftSelection, clearSelection, inp
 
   return <section className="reader-chat" id="article-chat-panel" aria-labelledby="reader-chat-title" hidden={!visible}>
     <div className="chat-heading">
-      <span className="chat-icon" aria-hidden="true">?</span>
-      <div><h2 id="reader-chat-title">뉴스 안경</h2>
+      <span className="chat-icon" aria-hidden="true">🤖</span>
+      <div><h2 id="reader-chat-title">Ask me</h2>
         <p>어려운 단어나 문장을 질문하거나 본문에서 문장을 선택해 보세요.</p></div>
     </div>
     <div className="chat-history" ref={log} role="log" aria-label="기사 질문과 답변" hidden={!history.length && !pending}>
@@ -413,14 +413,14 @@ function Article({ id, activity, changeActivity }) {
     <aside className="card reader-tools" aria-label="기사 읽기 도구">
       <div className="reader-tool-switch" role="group" aria-label="도구 선택">
         <button type="button" aria-pressed={readerTool === 'chat'} aria-controls="article-chat-panel"
-          onClick={() => setReaderTool('chat')}>뉴스 안경</button>
+          onClick={() => setReaderTool('chat')}>Ask me</button>
         <button type="button" aria-pressed={readerTool === 'notes'} aria-controls="article-notes-panel"
           onClick={() => setReaderTool('notes')}>내 메모{memo.notes.length ? ` (${memo.notes.length})` : ''}</button>
       </div>
       <Chat id={id} selection={selection} useSelection={useSelection} draftSelection={draftSelection}
         clearSelection={() => setDraftSelection('')} inputRef={input} pastedText={pastedText}
         visible={readerTool === 'chat'} onAnswered={question => setQuestions(previous => [...previous, question].slice(-8))} />
-      <div id="article-notes-panel" hidden={readerTool !== 'notes'}><ArticleNotes memo={memo} selection={selection} /></div>
+      <div id="article-notes-panel" hidden={readerTool !== 'notes'}><ArticleNotes article={article} memo={memo} selection={selection} /></div>
     </aside>
     <ReadingReport id={id} questions={questions} />
   </div>;
@@ -478,7 +478,10 @@ function App() {
   const articleRoute = route.page === 'article' && articleId.test(route.id);
   return <>
     <header className="header"><div className="shell header-inner">
-      <a className="brand" href="#/home"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>FIN<span>SCENARIO</span></a>
+      <a className="brand" href="#/home">
+        <img className="brand-mark" src="/images/hankki-news.png" alt="" width="34" height="34" />
+        한끼 뉴스
+      </a>
       <nav className="nav" aria-label="주 메뉴">{Object.entries(pages).map(([key, name]) =>
         <a href={`#/${key}`} aria-current={route.page === key ? 'page' : undefined} key={key}>{name}</a>)}</nav>
     </div></header>
@@ -492,7 +495,7 @@ function App() {
       {data && activity && articleRoute && <Article key={route.id} id={route.id} activity={activity} changeActivity={changeActivity} />}
       {data && !articleRoute && !Object.hasOwn(pages, route.page) && <div className="card"><h1>페이지를 찾을 수 없습니다.</h1><a href="#/home">뉴스 목록</a></div>}
     </main>
-    <footer><div className="shell footer-inner"><strong>FINSCENARIO</strong><span>뉴스 읽기 · 학교 프로젝트</span></div></footer>
+    <footer><div className="shell footer-inner"><strong>한끼 뉴스</strong><span>뉴스 읽기 · 학교 프로젝트</span></div></footer>
   </>;
 }
 

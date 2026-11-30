@@ -106,6 +106,33 @@ class CollectNewsTests(unittest.TestCase):
         duplicated = (body.split("\n\n")[0] + "\n\n") * 12
         self.assertIsNone(body_priority({"content": duplicated, "content_source": "publisher"}))
 
+    def test_collection_excludes_person_led_headlines_before_fetching_bodies(self):
+        published_at = "2026-11-30T06:00:00Z"
+        articles = [
+            article('李대통령 "집값 하락 대비 공공매입 검토"', "https://www.yna.co.kr/a", published_at),
+            article('李대통령 "반도체 과잉생산 우려"', "https://www.yna.co.kr/b", published_at),
+            article('[경제] 이재명 "재정 지원 확대"', "https://www.yna.co.kr/c", published_at),
+            article('김 총재가 밝힌 기준금리 인상 전망', "https://www.yna.co.kr/d", published_at),
+            article('가계부채 증가세, 대통령실의 대출 정책도 변수', "https://www.yna.co.kr/e", published_at),
+            article('채권시장 변동성이 회사채 발행에 미치는 영향', "https://www.yna.co.kr/f", published_at),
+            article('기준금리 동결에도 환율이 오른 배경', "https://www.yna.co.kr/g", published_at),
+        ]
+        articles[2]["description"] = "이재명 대통령은 재정 지원 정책을 확대하겠다고 밝혔다."
+        articles[4]["description"] = "이재명 대통령이 최근 언급한 대출 정책이 지표에 미칠 영향을 살폈다."
+
+        with (
+            patch("backend.collect_news.fetch_articles", side_effect=[articles, []]),
+            patch("backend.collect_news.time.sleep"),
+            patch("backend.collect_news.enrich_articles", side_effect=lambda items: [
+                {**item, "content_source": "publisher", "content": substantial_body()} for item in items
+            ]) as enrich,
+        ):
+            edition = collect_news("not-a-real-key", now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+        expected = {item["url"] for item in articles[4:]}
+        self.assertEqual({item["url"] for item in enrich.call_args.args[0]}, expected)
+        self.assertEqual({item["url"] for item in edition["articles"]}, expected)
+
     def test_query_article_identifiers_distinguish_articles_and_ignore_tracking(self):
         base = "https://news.einfomax.co.kr/news/articleView.html"
         when = "2026-11-30T00:00:00Z"
