@@ -44,3 +44,29 @@ npm.cmd run build
 - 이슈 조회는 `GET /api/bootstrap`에서 시작합니다. 저장, 읽음, 의견, 반론, 유용한 근거, 투표는 FastAPI가 검증하고 `backend/data/learning.sqlite3`에 저장합니다.
 - 학습 기록은 브라우저 쿠키로 구분합니다. 같은 브라우저와 주소에서는 새로고침하거나 서버를 다시 시작해도 기록이 유지됩니다. 쿠키를 지우거나 다른 브라우저에서 접속하면 별도 기록이 생성됩니다.
 - 토론 의견과 투표 결과는 브라우저별 시연 데이터입니다. 기본 득표는 예시이며, 각 브라우저의 투표 한 건이 그 브라우저의 결과에 반영됩니다.
+
+## 오늘의 뉴스 화두
+
+홈 화면의 **오늘의 뉴스 화두**는 한국시간 기준 전날에 발행된 GNews의 한국어 경제·일반 헤드라인을 보여줍니다. 무료 플랜에는 12시간 지연이 있어 오전 9시 수집 시 전날 오후 9시 이후 기사가 빠질 수 있습니다. 기사 제목·소개·출처 링크를 표시합니다.
+
+기사 제목과 소개에 따라 토론 질문과 세 가지 비교 시나리오를 만듭니다. 기사 카드에서 시나리오 비교와 토론·투표로 바로 이동할 수 있습니다. 뉴스와 연결된 학습 자료는 같은 편집판을 사용하며, 이전에 저장하거나 참여한 이슈는 **내 학습**에서 다시 열 수 있습니다.
+
+### API 키 설정
+
+1. [GNews에 가입](https://gnews.io/register)하고 대시보드에서 API 키를 발급받습니다.
+2. GitHub 저장소의 **Settings → Secrets and variables → Actions → New repository secret**에서 이름을 `GNEWS_API_KEY`로, 값은 발급받은 키로 저장합니다. 키를 코드나 커밋에 넣지 마세요.
+3. 저장소 기본 브랜치에 워크플로를 올린 뒤 **Actions → Morning GNews update → Run workflow**로 최초 수집을 실행합니다. 수집 결과는 `backend/data/news.json`에 반영됩니다. 커밋 권한 오류가 나면 **Settings → Actions → General → Workflow permissions**에서 쓰기 권한을 허용하세요.
+
+수동으로 수집하려면 `finscenario-web` 폴더에서 PowerShell로 실행합니다.
+
+```powershell
+$env:GNEWS_API_KEY = "발급받은 키"
+python -m backend.collect_news
+Remove-Item Env:GNEWS_API_KEY
+```
+
+상위 작업 폴더의 `.env`를 사용하는 로컬 설치에서는 `finscenario-web` 폴더에서 `python -m backend.collect_news --env-file ..\..\.env`로 같은 작업을 실행할 수 있습니다.
+
+수집기는 GNews의 `business`와 `general` 헤드라인을 각각 한국어·한국 설정으로 요청해 중복을 제거하고 최신순으로 최대 10건을 저장합니다. 한 요청이라도 실패하거나 유효한 기사가 없으면 기존 편집판을 유지합니다.
+
+기본 브랜치에 등록된 워크플로는 매일 **한국시간 오전 9시**를 목표로 실행합니다 (`00:00 UTC`). GitHub Actions 예약 작업은 부하에 따라 지연될 수 있습니다. 새 편집판은 저장소에 커밋되므로, 배포된 사이트에 반영하려면 호스팅 환경이 해당 저장소의 변경 사항을 다시 배포하거나 동기화해야 합니다.

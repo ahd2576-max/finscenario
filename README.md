@@ -3,6 +3,7 @@
 ## React + FastAPI 버전
 
 이 브랜치의 React 화면과 Python API는 `finscenario-web` 폴더에 있습니다. [팀원용 실행 및 수정 안내](finscenario-web/README.md)에서 설치, 빌드, 실행 명령을 확인하세요.
+React + FastAPI 앱의 GNews 뉴스 화두 갱신과 API 키 설정은 [뉴스 피드 안내](finscenario-web/README.md#오늘의-뉴스-화두)를 참고하세요. 이 자동 갱신은 아래 Streamlit 앱과 별도로 동작합니다.
 
 ## 기존 Streamlit 버전
 
@@ -41,11 +42,9 @@ python collect_news.py
 4. 성립 조건과 후속 관찰 지표를 확인합니다.
 5. 근거를 작성하고 선택에 투표합니다.
 
-## 자동 실행 및 GitHub 제출
+## GitHub 제출
 
-- GitHub에 올린 뒤 기본 브랜치에서 **Actions → Morning news brief → Run workflow**로 실제 RSS 수집과 결과 파일 생성을 확인합니다.
-- 워크플로는 한국시간 매일 09:00에 수집을 예약합니다. 예약 작업은 대기 상황에 따라 늦어질 수 있습니다.
-- 워크플로가 결과 파일을 직접 커밋하므로 대상 브랜치에서 워크플로 토큰의 쓰기가 허용되어야 합니다.
+- Streamlit 버전은 RSS 갱신 명령을 직접 실행합니다. 매일 자동 갱신과 GNews 연동은 위 React + FastAPI 버전의 안내를 따르세요.
 - 과제에는 GitHub 저장소의 첫 화면 주소를 제출합니다. 예시 형식은 `https://github.com/팀원아이디/finscenario`입니다.
 
 ## 팀별 담당 예시

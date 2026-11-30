@@ -52,6 +52,39 @@ function IssueList({ issues, stage = 'brief', ...actions }) {
   </article>)}</div>;
 }
 
+function formatNewsDate(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short',
+  }).format(date);
+}
+
+function NewsFeed({ news, issues }) {
+  const byArticle = new Map(issues.map(issue => [issue.news_article_id, issue]));
+  return <section>
+    <div className="section-heading"><h2>오늘의 뉴스 화두</h2></div>
+    {news.articles.length ? <>
+      <p className="meta">GNews · {news.news_date && `${news.news_date} 발행 기사 · `}마지막 수집 {formatNewsDate(news.collected_at)}</p>
+      <div className="grid">{news.articles.map(article => {
+        const lesson = byArticle.get(article.id);
+        return <article className="card news-card" key={article.id}>
+          <p className="meta">{article.category} · {article.source} · {formatNewsDate(article.published_at)}</p>
+          <h3><a href={article.url} target="_blank" rel="noreferrer">{article.title}</a></h3>
+          {article.description && <p>{article.description}</p>}
+          {lesson && <>
+            <p><strong>토론 질문</strong> {lesson.debate_question}</p>
+            <div className="actions">
+              <a className="button secondary" href={issueLink(lesson.id, 'compare')}>시나리오 비교</a>
+              <a className="button secondary" href={issueLink(lesson.id, 'debate')}>토론·투표</a>
+            </div>
+          </>}
+        </article>;
+      })}</div>
+    </> : <p className="empty">오늘의 뉴스가 아직 준비되지 않았습니다. 다음 정기 갱신 후 다시 방문해 주세요.</p>}
+  </section>;
+}
+
 function Details({ entries }) {
   return <dl className="details">{entries.map(([label, value]) => <div key={label}>
     <dt>{label}</dt><dd>{value}</dd>
@@ -85,7 +118,9 @@ function ScenarioDetails({ scenario }) {
 }
 
 function Compare({ issue }) {
-  return <section><h2>어떤 선택을 하시겠습니까?</h2><div className="grid">{issue.scenarios.map((scenario, index) =>
+  return <section><h2>어떤 선택을 하시겠습니까?</h2>
+    {issue.news_article_id && <p>기사에 기반한 학습용 가정입니다. 각 선택이 성립하는 조건과 위험을 비교해 보세요.</p>}
+    <div className="grid">{issue.scenarios.map((scenario, index) =>
     <article className="card scenario" key={scenario[0]}>
       <h3>{scenarioLabel(issue, index)}</h3><ScenarioDetails scenario={scenario} />
       <a className="button secondary" href={issueLink(issue.id, 'debate', index)}>이 관점에서 토론하기</a>
@@ -95,8 +130,10 @@ function Compare({ issue }) {
 function IssuePage({ issue, route, ...actions }) {
   const { stage, choice } = route;
   return <>
-    <section className="page-heading"><p className="meta">{issue.category} · {issue.minutes}분 학습 · 가상 학습 사례</p>
-      <h1>{issue.title}</h1><p>{issue.summary}</p><Save issue={issue} {...actions} /></section>
+    <section className="page-heading"><p className="meta">{issue.category} · {issue.minutes}분 학습 · {issue.news_article_id ? '뉴스 기반 학습' : '가상 학습 사례'}</p>
+      <h1>{issue.title}</h1><p>{issue.summary}</p>
+      {issue.news_article_id && stage !== 'brief' && <Source issue={issue} />}
+      <Save issue={issue} {...actions} /></section>
     <nav className="stages" aria-label="학습 단계">{Object.entries(stages).map(([key, label]) =>
       <a href={issueLink(issue.id, key)} aria-current={stage === key ? 'page' : undefined} key={key}>{label}</a>)}</nav>
     {stage === 'brief' && <Brief issue={issue} />}
@@ -108,17 +145,24 @@ function IssuePage({ issue, route, ...actions }) {
 }
 
 function Home({ data, ...actions }) {
-  const featured = data.issues[0];
+  const newsIssues = data.issues.filter(issue => issue.news_article_id);
+  const curated = data.issues.filter(issue => !issue.news_article_id);
+  const leadArticle = data.news.articles.find(article => article.category === '경제');
+  const featured = newsIssues.find(issue => issue.news_article_id === leadArticle?.id) ?? newsIssues[0] ?? curated[0];
+  const image = images[featured.id];
+  const edition = featured.news_article_id ? [data.news.news_date, '뉴스 기반 학습'].filter(Boolean).join(' · ') :
+    `${data.edition.date} · ${data.edition.label}`;
   return <><h1 className="home-title">오늘의 경제 이슈</h1>
-    <section className="hero" style={{ '--hero-image': `url('/images/${images[featured.id]}.webp')` }}>
-      <div className="hero-content"><p className="meta">{data.edition.date} · {data.edition.label}</p>
+    <section className="hero" style={{ '--hero-image': image ? `url('/images/${image}.webp')` : 'none' }}>
+      <div className="hero-content"><p className="meta">{edition}</p>
         <h2>{featured.title}</h2><p>{featured.challenge}</p>
         <a className="button light" href={issueLink(featured.id)}>대표 이슈 읽기</a>
         <a className="button on-dark" href={issueLink(featured.id, 'compare')}>시나리오 비교</a>
       </div>
     </section>
-    <div className="section-heading"><h2>관심 이슈 TOP 5</h2><a href="#/issues">전체 이슈 보기</a></div>
-    <IssueList issues={data.issues} {...actions} />
+    <NewsFeed news={data.news} issues={newsIssues} />
+    <div className="section-heading"><h2>기존 학습 사례</h2><a href="#/issues">전체 이슈 보기</a></div>
+    <IssueList issues={curated} {...actions} />
   </>;
 }
 
@@ -158,6 +202,7 @@ function App() {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [lookedUpIssue, setLookedUpIssue] = useState(null);
   const inFlight = useRef(false);
   const readAttempt = useRef(null);
 
@@ -173,13 +218,41 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    request('/bootstrap', 'GET', undefined, controller.signal).then(result => {
-      setData(result);
-      setActivity(result.activity);
-    }).catch(error => {
-      if (error.name !== 'AbortError') setLoadError('서버에 연결할 수 없습니다. FastAPI가 실행 중인지 확인해 주세요.');
-    });
-    return () => controller.abort();
+    let loaded = false;
+    let refreshing = false;
+    async function refresh() {
+      if (refreshing || (loaded && document.hidden)) return;
+      refreshing = true;
+      try {
+        const result = await request('/bootstrap', 'GET', undefined, controller.signal);
+        setData(current => {
+          if (current?.news.collected_at === result.news.collected_at) return current;
+          const { id } = readRoute();
+          const openIssue = current?.issues.find(item => item.id === id) ??
+            current?.archived_issues?.find(item => item.id === id);
+          if (openIssue && ![...result.issues, ...result.archived_issues].some(item => item.id === id)) {
+            return { ...result, archived_issues: [...result.archived_issues, openIssue] };
+          }
+          return result;
+        });
+        if (!loaded) setActivity(result.activity);
+        loaded = true;
+      } catch (error) {
+        if (!loaded && error.name !== 'AbortError') {
+          setLoadError('서버에 연결할 수 없습니다. FastAPI가 실행 중인지 확인해 주세요.');
+        }
+      } finally {
+        refreshing = false;
+      }
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [reload]);
 
   async function mutate(path, body, { method = 'PUT', message = '', silent = false } = {}) {
@@ -200,7 +273,22 @@ function App() {
     }
   }
 
-  const issue = route.page === 'issue' && data?.issues.find(item => item.id === route.id);
+  const knownIssue = route.page === 'issue' &&
+    (data?.issues.find(item => item.id === route.id) ?? data?.archived_issues?.find(item => item.id === route.id));
+  const isNewsRoute = route.page === 'issue' && /^news-[0-9a-f]{24}-[0-9a-f]{12}$/.test(route.id);
+  const canLookupIssue = Boolean(data && isNewsRoute && !knownIssue);
+  useEffect(() => {
+    if (!canLookupIssue) return;
+    const controller = new AbortController();
+    request(`/issues/${route.id}`, 'GET', undefined, controller.signal).then(result => {
+      setLookedUpIssue({ id: route.id, issue: result });
+    }).catch(error => {
+      if (error.name !== 'AbortError') setLookedUpIssue({ id: route.id });
+    });
+    return () => controller.abort();
+  }, [canLookupIssue, route.id]);
+  const issue = knownIssue || (canLookupIssue && lookedUpIssue?.id === route.id && lookedUpIssue.issue);
+  const lookingUp = canLookupIssue && lookedUpIssue?.id !== route.id;
   useEffect(() => {
     if (!issue || route.stage !== 'compare') {
       readAttempt.current = null;
@@ -223,9 +311,10 @@ function App() {
       {notice && <p className={`notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
       {data && route.page === 'home' && <Home data={data} {...actions} />}
       {data && ['issues', 'debates'].includes(route.page) && <Browse key={route.page} issues={data.issues} page={route.page} {...actions} />}
-      {data && route.page === 'me' && <Learning issues={data.issues} {...actions} />}
+      {data && route.page === 'me' && <Learning issues={[...data.issues, ...(data.archived_issues ?? [])]} {...actions} />}
       {data && issue && <IssuePage issue={issue} route={route} {...actions} />}
-      {data && !Object.hasOwn(pages, route.page) && !issue && <div className="card"><h1>페이지를 찾을 수 없습니다.</h1><a href="#/issues">이슈 탐색</a></div>}
+      {lookingUp && <p role="status">이전 뉴스 이슈를 불러오는 중입니다.</p>}
+      {data && !Object.hasOwn(pages, route.page) && !issue && !lookingUp && <div className="card"><h1>페이지를 찾을 수 없습니다.</h1><a href="#/issues">이슈 탐색</a></div>}
     </main>
     <footer><div className="shell footer-inner"><strong>FINSCENARIO</strong><span>경제 시나리오 학습 · 학교 프로젝트</span></div></footer>
   </>;

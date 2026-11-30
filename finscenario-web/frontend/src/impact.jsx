@@ -134,7 +134,7 @@ function NodeDetails({ node, issue, model }) {
 }
 
 export function Impact({ issue, activity, busy, mutate, issueLink }) {
-  const counts = activity.counts[issue.id];
+  const counts = activity.counts[issue.id] ?? [0, 0, 0];
   const winner = counts.indexOf(Math.max(...counts));
   const closed = activity.closed.includes(issue.id);
   const total = counts.reduce((sum, count) => sum + count, 0);
@@ -151,13 +151,13 @@ export function Impact({ issue, activity, busy, mutate, issueLink }) {
   }
   return <div className="impact-page">
     <section className="card impact-summary">
-      <div><p className="meta">{closed ? '투표 선정 시나리오' : '진행 중 · 시연 분석 미리보기'}</p>
+      <div><p className="meta">{closed ? '투표 선정 시나리오' : issue.news_article_id ? '학습용 시나리오 분석' : '진행 중 · 시연 분석 미리보기'}</p>
         <h2>{scenarioLabel(issue, winner)}</h2><p>{model.goal}</p>
         <div className="actions"><a className="button secondary" href={issueLink(issue.id, 'compare')}>전체 시나리오 비교</a>
           {closed && <button className="quiet" type="button" disabled={busy} onClick={async () => {
             const current = location.hash;
             if (await mutate(`/issues/${issue.id}/closed`, { active: false }) && location.hash === current) location.hash = issueLink(issue.id, 'debate');
-          }}>시연 투표 다시 열기</button>}</div>
+          }}>{issue.news_article_id ? '내 투표 다시 열기' : '시연 투표 다시 열기'}</button>}</div>
       </div>
       <div><h3>투표 결과 <small>총 {total}표</small></h3>
         <ul className="impact-votes">{counts.map((count, index) => <li key={index}>

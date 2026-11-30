@@ -62,8 +62,9 @@ function Post({ post, issue, childrenById, activity, busy, mutate, reply }) {
 function Vote({ issue, activity, busy, mutate, impactLink }) {
   const vote = activity.votes[issue.id];
   const closed = activity.closed.includes(issue.id);
-  const counts = activity.counts[issue.id];
+  const counts = activity.counts[issue.id] ?? [0, 0, 0];
   const total = counts.reduce((sum, count) => sum + count, 0);
+  const news = Boolean(issue.news_article_id);
 
   function submit(event) {
     event.preventDefault();
@@ -72,21 +73,21 @@ function Vote({ issue, activity, busy, mutate, impactLink }) {
   }
 
   return <section className="card ballot"><h2>시나리오 투표</h2>
-    {closed ? <><p>시연 투표를 마감했습니다.</p><a className="button secondary" href={impactLink}>선정 시나리오 분석 보기</a></> :
+    {closed ? <><p>{news ? '내 투표 결과를 확정했습니다.' : '시연 투표를 마감했습니다.'}</p><a className="button secondary" href={impactLink}>선정 시나리오 분석 보기</a></> :
       <form onSubmit={submit}><fieldset key={vote ?? 'none'}><legend>지지하는 시나리오</legend>
         {issue.scenarios.map((scenario, index) => <label className="vote-choice" key={scenario[0]}>
           <input type="radio" name="vote" value={index} defaultChecked={index === vote} required />{scenarioLabel(issue, index)}
         </label>)}
       </fieldset><button className="primary" disabled={busy}>{vote === undefined ? '투표하기' : '투표 변경'}</button></form>}
-    <h3>{closed ? '최종 집계' : '현재 집계'}</h3><p className="meta">시연 집계 · 참여 {total}명</p>
+    <h3>{closed ? '최종 집계' : '현재 집계'}</h3><p className="meta">{news ? '내 브라우저 기록' : `시연 집계 · 참여 ${total}명`}</p>
     <ul className="results">{counts.map((count, index) => <li key={index}>
-      <div><span>{scenarioLabel(issue, index)}</span><strong>{Math.round(count / total * 100)}% · {count}표</strong></div>
-      <progress max={total} value={count} aria-label={scenarioLabel(issue, index)} />
+      <div><span>{scenarioLabel(issue, index)}</span><strong>{total ? Math.round(count / total * 100) : 0}% · {count}표</strong></div>
+      <progress max={total || 1} value={count} aria-label={scenarioLabel(issue, index)} />
     </li>)}</ul>
-    {!closed && <button className="secondary" type="button" disabled={busy} onClick={async () => {
+    {!closed && <button className="secondary" type="button" disabled={busy || (news && !total)} onClick={async () => {
       const current = location.hash;
       if (await mutate(`/issues/${issue.id}/closed`, { active: true }) && location.hash === current) location.hash = impactLink;
-    }}>시연 투표 마감 및 결과 보기</button>}
+    }}>{news ? '내 투표 확정 및 결과 보기' : '시연 투표 마감 및 결과 보기'}</button>}
   </section>;
 }
 
@@ -94,6 +95,8 @@ export function Debate({ issue, choice, activity, busy, mutate, impactLink }) {
   const [parent, setParent] = useState(null);
   const form = useRef(null);
   const posts = activity.posts[issue.id] ?? [];
+  const threads = posts.filter(post => !post.parent);
+  if (issue.sample) threads.push(issue.sample);
   const childrenById = new Map();
   for (const post of posts) {
     if (!post.parent) continue;
@@ -110,9 +113,11 @@ export function Debate({ issue, choice, activity, busy, mutate, impactLink }) {
 
   return <div className="content-grid debate-grid">
     <section className="card"><h2>근거로 토론하기</h2>
+      {issue.debate_question && <p>{issue.debate_question}</p>}
       <OpinionForm issue={issue} choice={choice} parent={parent} clearParent={() => setParent(null)} busy={busy} mutate={mutate} formRef={form} />
       <h2 className="thread-title">토론 의견</h2>
-      {[...posts.filter(post => !post.parent), issue.sample].map(post => <Post key={post.id} post={post} issue={issue}
+      {!threads.length && <p className="empty">아직 작성한 토론 의견이 없습니다.</p>}
+      {threads.map(post => <Post key={post.id} post={post} issue={issue}
         childrenById={childrenById} activity={activity} busy={busy} mutate={mutate} reply={reply} />)}
     </section>
     <Vote issue={issue} activity={activity} busy={busy} mutate={mutate} impactLink={impactLink} />

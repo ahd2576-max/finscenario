@@ -108,7 +108,7 @@ export function buildImpact(issue, choice) {
     `step-${index}`, label, topic?.icons[index] ?? 'chart',
     index === 0 ? goal : topic?.explanations[choice]?.[index - 1] ?? '앞 단계의 변화가 실제로 나타나는지 확인합니다.',
     topic?.metrics[choice]?.[index] ?? issue.indicator, topic?.directions[choice]?.[index] ?? '조건부',
-    index === 0 ? goal : issue.impact[Math.min(index - 1, issue.impact.length - 1)]?.[1] ?? goal,
+    index === 0 ? goal : issue.news_article_id ? label : issue.impact[Math.min(index - 1, issue.impact.length - 1)]?.[1] ?? goal,
     index === steps.length - 1 ? 'expected' : 'neutral',
   )]);
 
