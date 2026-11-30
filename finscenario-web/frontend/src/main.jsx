@@ -59,7 +59,7 @@ function Details({ entries }) {
 
 function Source({ issue }) {
   const [name, url, description] = issue.source;
-  return <p className="source"><a href={url} target="_blank" rel="noreferrer">{name}</a><small>{description}</small></p>;
+  return <p className="source"><span>공식 참고 자료 </span><a href={url} target="_blank" rel="noreferrer">{name}</a><small>{description}</small></p>;
 }
 
 function Brief({ issue }) {
@@ -70,7 +70,7 @@ function Brief({ issue }) {
     </section>
     <section className="card"><h2>누가 영향을 받나요?</h2><Details entries={issue.actors} />
       <h3>핵심 경제 개념</h3><Details entries={[[issue.concept, issue.definition]]} />
-      <h3>배경 사실과 출처</h3><ul>{issue.facts.map(fact => <li key={fact}>{fact}</li>)}</ul><Source issue={issue} />
+      <h3>배경 사실과 참고 자료</h3><ul>{issue.facts.map(fact => <li key={fact}>{fact}</li>)}</ul><Source issue={issue} />
     </section>
   </div>;
 }
@@ -133,17 +133,88 @@ function IssuePage({ issue, route, ...actions }) {
   </>;
 }
 
+const newsTime = new Intl.DateTimeFormat('ko-KR', {
+  timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const newsRefreshInterval = 15_000;
+
+function NewsTime({ value }) {
+  return <time dateTime={value}>{newsTime.format(new Date(value))} KST</time>;
+}
+
+function NewsGroup({ title, group, period }) {
+  return <div className="news-group">
+    <div className="news-heading">
+      <h3>{title}</h3>
+      {group?.collected_at && <p className="meta">마지막 수집 <NewsTime value={group.collected_at} /></p>}
+    </div>
+    {!group?.collected_at && <p>아직 수집된 자료가 없습니다.</p>}
+    {group?.stale && <p className="notice">수집한 지 24시간이 지났습니다. 마지막 수집 결과를 표시합니다.</p>}
+    {group?.collected_at && group.articles.length === 0 && <p>수집 시점 기준 최근 {period} 이내에 확인된 자료가 없습니다.</p>}
+    {group?.articles.length > 0 && <ul className="news-list">{group.articles.map(article => <li key={article.url}>
+      <p className="meta news-meta"><strong>{article.publisher}</strong><span>{article.category}</span>
+        <span>발행 <NewsTime value={article.published_at} /></span>{article.author && <span>{article.author}</span>}</p>
+      <h4><a href={article.url} target="_blank" rel="noreferrer">{article.title}</a></h4>
+    </li>)}</ul>}
+  </div>;
+}
+
+function LatestNews() {
+  const [news, setNews] = useState(null);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let refreshing = false;
+
+    async function refresh() {
+      if (refreshing || document.hidden) return;
+      refreshing = true;
+      try {
+        const latest = await request('/news', 'GET', undefined, controller.signal);
+        setNews(latest);
+        setError(false);
+      } catch {
+        if (!controller.signal.aborted) setError(true);
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    void refresh();
+    const timer = window.setInterval(refresh, newsRefreshInterval);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      controller.abort();
+    };
+  }, []);
+
+  return <section className="card news-section" aria-labelledby="news-title">
+    <h2 id="news-title">최근 경제 뉴스</h2>
+    {error && <p role="status">{news ? '최근 갱신에 실패했습니다. 마지막으로 불러온 결과를 표시합니다.' : '뉴스 목록을 불러오지 못했습니다. 잠시 후 다시 시도합니다.'}</p>}
+    {!news && !error && <p role="status">뉴스를 불러오는 중입니다.</p>}
+    {news && <>
+      <NewsGroup title="언론 기사" group={news} period="24시간" />
+      <NewsGroup title="한국은행 공식 보도자료" group={news.releases} period="7일" />
+    </>}
+  </section>;
+}
+
 function Home({ data, ...actions }) {
   const featured = data.issues[0];
-  return <><h1 className="home-title">오늘의 경제 이슈</h1>
+  return <><h1 className="home-title">경제 이슈와 시나리오 학습</h1>
+    <LatestNews />
     <section className="hero" style={{ '--hero-image': `url('/images/${images[featured.id]}.webp')` }}>
-      <div className="hero-content"><p className="meta">{data.edition.date} · {data.edition.label}</p>
+      <div className="hero-content"><p className="meta">가상 학습 사례</p>
         <h2>{featured.title}</h2><p>{featured.challenge}</p>
         <a className="button light" href={issueLink(featured.id)}>대표 이슈 읽기</a>
         <a className="button on-dark" href={issueLink(featured.id, 'compare')}>시나리오 비교</a>
       </div>
     </section>
-    <div className="section-heading"><h2>관심 이슈 TOP 5</h2><a href="#/issues">전체 이슈 보기</a></div>
+    <div className="section-heading"><h2>학습 시나리오</h2><a href="#/issues">전체 이슈 보기</a></div>
     <IssueList issues={data.issues} {...actions} />
   </>;
 }

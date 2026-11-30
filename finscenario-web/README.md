@@ -39,6 +39,22 @@ npm.cmd run build
 
 빌드가 끝나면 프로젝트 최상위 폴더에서 FastAPI를 시작합니다. 서버가 이미 실행 중이면 다시 시작합니다. 화면을 수정하면서 확인할 때는 FastAPI를 8000번 포트에서 실행해 둔 상태에서 별도 PowerShell의 `frontend` 폴더에서 `npm.cmd run dev`를 실행합니다. Vite가 표시하는 로컬 주소로 접속하면 `/api` 요청이 FastAPI로 전달됩니다.
 
+## 뉴스 출처와 수집
+
+홈에서 [한국경제 공식 RSS](https://www.hankyung.com/feed)의 증권·경제·부동산 기사 중 최근 24시간 내 최신 기사 최대 5건을 표시합니다. [한국은행 공식 RSS](https://www.bok.or.kr/static/view/popup/rss_popup.html)의 통화정책·경제통계 보도자료는 최근 7일 이내 최신 5건을 별도 목록에 표시합니다. 각 항목에는 발행 기관, 발행 시각(KST), 원문 링크, RSS에 작성자가 있을 경우 작성자를 표시합니다. 마지막 수집 시각은 목록별로 표시합니다.
+
+`backend` 폴더가 있는 위치에서 아래 명령으로 한 번 수집합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.news
+```
+
+결과는 `backend/data/news.json`에 저장되며 `GET /api/news`가 제공합니다. 홈 화면은 열린 탭에서 15초마다 갱신을 확인하고, 다른 탭에서 돌아오면 바로 확인합니다. 수집에 실패하면 마지막 결과를 보존하고, 수집 후 24시간이 지나면 화면에 표시합니다.
+
+배포 환경에서는 위 명령을 실행할 예약 작업과, 그 작업과 FastAPI가 함께 접근하는 저장 공간이 필요합니다. `FINSCENARIO_NEWS_FILE`을 설정하면 수집기와 API가 동일한 절대 경로를 사용합니다. 매일 편집판이면 하루 한 번 실행하고, 새 기사를 수시로 반영하려면 15~30분 간격부터 시작할 수 있습니다. 수집 실패 로그와 마지막 수집 시각을 확인할 수 있도록 설정합니다.
+
+로컬 Windows에서 자동 갱신하려면 작업 스케줄러에 매일 오전 8시 59분(한국시간)으로 등록합니다. 작업 시작 위치에 프로젝트 폴더를 지정하고, 실행 파일은 `.venv\Scripts\pythonw.exe`의 절대 경로를, 인수는 `-B -m backend.news --log-file backend/data/news-task.log`를 사용합니다. 수집기와 FastAPI가 같은 PC에서 실행되면 기존 `backend/data/news.json`을 함께 사용합니다. 로그인한 사용자로 등록한 작업은 예약 시각에 Windows가 실행 중이고 사용자가 로그인해 있어야 실행됩니다.
+
 ## 학습 기록
 
 - 이슈 조회는 `GET /api/bootstrap`에서 시작합니다. 저장, 읽음, 의견, 반론, 유용한 근거, 투표는 FastAPI가 검증하고 `backend/data/learning.sqlite3`에 저장합니다.

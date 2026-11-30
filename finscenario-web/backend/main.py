@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, StrictBool, StrictInt, model_validator
 
 from .issues import EDITION, EXAMPLES, IMPACT_GUIDE
+from .news import read_news
 
 
 BASE = Path(__file__).resolve().parent
@@ -160,6 +161,12 @@ def bootstrap(response: Response, finscenario_learner: Annotated[str | None, Coo
     response.headers["Cache-Control"] = "no-store"
     return {"edition": {"date": EDITION["date"], "label": EDITION["label"]},
             "issues": [issue_details(issue) for issue in ISSUES.values()], "activity": view(activity)}
+
+
+@api.get("/news")
+def recent_news(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return read_news()
 
 
 @api.put("/issues/{issue_id}/saved")
