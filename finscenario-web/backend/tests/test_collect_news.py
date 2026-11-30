@@ -88,57 +88,31 @@ class CollectNewsTests(unittest.TestCase):
                 )
 
 
-class NewsLessonTests(unittest.IsolatedAsyncioTestCase):
-    async def test_new_edition_updates_lessons_and_preserves_existing_activity(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            news_path = root / "news.json"
-            with patch.object(web_api, "NEWS_FILE", news_path), patch.object(web_api, "DATABASE", root / "learning.sqlite3"):
-                async with web_api.lifespan(web_api.app):
-                    def publish(title, url, day):
-                        item, _ = normalize_article(article(title, url, f"2026-11-{day}T06:00:00Z"), "경제")
-                        news_path.write_text(json.dumps({
-                            "news_date": f"2026-11-{day}",
-                            "collected_at": f"2026-11-{day}T18:00:00Z",
-                            "articles": [item],
-                        }), encoding="utf-8")
-                        return item
-
-                    first = publish("집값 하락과 공공 매입 검토", "https://example.org/house", 28)
-                    response = Response()
-                    initial = web_api.bootstrap(response)
-                    learner = response.headers["set-cookie"].split("=", 1)[1].split(";", 1)[0]
-                    issue = initial["issues"][0]
-                    issue_id = issue["id"]
-                    self.assertEqual(issue["news_article_id"], first["id"])
-                    self.assertIn("공공 매입", issue["debate_question"])
-                    self.assertEqual(len(issue["scenarios"]), 3)
-                    self.assertEqual(initial["activity"]["counts"][issue_id], [0, 0, 0])
-                    web_api.save_issue(issue_id, web_api.Flag(active=True), learner)
-                    self.assertEqual(
-                        web_api.vote(issue_id, web_api.Ballot(scenario=1), learner)["counts"][issue_id], [0, 1, 0],
-                    )
-                    web_api.create_post(issue_id, web_api.Opinion(
-                        scenario=1, claim="지원 지역을 좁힙니다", evidence="지역별 임대료를 비교합니다",
-                        type="논리적 추론",
-                    ), learner)
-
-                    publish("관세 인상과 수입 단가 변동", "https://example.org/trade", 29)
-                    latest = web_api.bootstrap(Response(), learner)
-                    new_issue = latest["issues"][0]
-                    self.assertNotEqual(new_issue["id"], issue_id)
-                    self.assertIn("관세", new_issue["debate_question"])
-                    self.assertNotEqual(new_issue["scenarios"], issue["scenarios"])
-                    self.assertEqual(latest["archived_issues"], [issue])
-                    self.assertEqual(latest["activity"]["counts"][new_issue["id"]], [0, 0, 0])
-                    self.assertEqual(latest["activity"]["votes"][issue_id], 1)
-                    self.assertEqual(len(latest["activity"]["posts"][issue_id]), 1)
-                    self.assertEqual(web_api.get_issue(issue_id, Response()), issue)
-                    self.assertEqual(web_api.require_issue(issue_id), issue_id)
-                    self.assertTrue(web_api.get_issue("rates", Response())["sample"]["example"])
-                    with self.assertRaises(HTTPException) as raised:
-                        web_api.set_closed(new_issue["id"], web_api.Flag(active=True), learner)
-                    self.assertEqual(raised.exception.status_code, 409)
+class NewsChatTests(unittest.TestCase):
+    def test_chat_uses_only_selected_article_and_preserves_follow_up_context(self):
+        first, _ = normalize_article(article("첫 번째 기사", "https://example.org/first", "2026-11-29T06:00:00Z"), "경제")
+        second, _ = normalize_article(article("두 번째 기사", "https://example.org/second", "2026-11-29T08:00:00Z"), "시사")
+        edition = {"collected_at": "2026-11-30T09:00:00+09:00", "articles": [first, second]}
+        answer = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "기사의 설명입니다."}]}]}
+        history = [{"question": "무슨 뜻인가요?", "answer": "맥락을 살펴보겠습니다."}]
+        payload = web_api.ChatRequest(question="그 이유는 무엇인가요?", history=history)
+        with (
+            patch.object(web_api, "read_news", return_value=edition),
+            patch.object(web_api.ARTICLE_STORE, "statuses", return_value={}),
+            patch.object(web_api.ARTICLE_STORE, "get", return_value=None),
+            patch.object(web_api, "read_env_value", return_value="test-key"),
+            patch.object(web_api, "openai_request", return_value=answer) as provider,
+        ):
+            self.assertEqual(len(web_api.news_feed(Response())["articles"]), 2)
+            self.assertEqual(web_api.chat(second["id"], payload, Response()), {"answer": "기사의 설명입니다."})
+            context = json.loads(provider.call_args.args[2]["input"])
+            self.assertEqual(context["article"]["title"], second["title"])
+            self.assertEqual(context["history"], history)
+            self.assertEqual(context["question"], payload.question)
+            with self.assertRaises(HTTPException) as missing:
+                web_api.chat("a" * 24, payload, Response())
+            self.assertEqual(missing.exception.status_code, 404)
+            provider.assert_called_once()
 
 
 if __name__ == "__main__":

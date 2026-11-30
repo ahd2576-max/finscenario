@@ -2,6 +2,7 @@ import hashlib
 import re
 from urllib.parse import urlsplit
 
+from .news_cards import source_text, source_version
 
 # Questions and alternatives describe choices for learners. Only the supplied
 # headline and description are presented as reported information.
@@ -214,7 +215,8 @@ def build_news_issue(article):
         topic = next((item for item in TOPICS if re.search(item[0], description, re.I)), GENERAL)
     _, category, concept, question, indicators, decision_maker, affected, options = topic
     # Changes to the article text or the learning material create a new issue.
-    identity = repr((title, description, topic)).encode("utf-8")
+    body = source_text(article)["content"]
+    identity = repr((title, description, topic, body) if body else (title, description, topic)).encode("utf-8")
     revision = hashlib.sha256(identity).hexdigest()[:12]
     scenarios = [
         [name, chain.rsplit("|", 1)[-1], assumption, chain, risk,
@@ -224,6 +226,7 @@ def build_news_issue(article):
     return {
         "id": f"news-{article_id}-{revision}",
         "news_article_id": article_id,
+        "news_card_revision": source_version(article),
         "category": category,
         "minutes": 5,
         "title": title,

@@ -55,11 +55,13 @@ def normalize_article(item, category):
 
     canonical = f"{parsed_url.netloc.lower()}{parsed_url.path.rstrip('/')}"
     description = item.get("description")
+    content = item.get("content")
     return {
         "id": hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24],
         "category": category,
         "title": title.strip(),
         "description": description.strip() if isinstance(description, str) else "",
+        "content": content.strip() if isinstance(content, str) else "",
         "url": url,
         "source": source["name"].strip(),
         "published_at": published.astimezone(timezone.utc).isoformat(),
@@ -149,7 +151,11 @@ def save_news(edition):
 
 
 def read_api_key(env_file):
-    api_key = os.environ.get("GNEWS_API_KEY", "").strip()
+    return read_env_value("GNEWS_API_KEY", env_file)
+
+
+def read_env_value(key, env_file):
+    api_key = os.environ.get(key, "").strip()
     if api_key or env_file is None:
         return api_key
 
@@ -157,13 +163,13 @@ def read_api_key(env_file):
         lines = env_file.read_text(encoding="utf-8-sig").splitlines()
         for line in lines:
             name, separator, value = line.strip().removeprefix("export ").partition("=")
-            if separator and name.strip() == "GNEWS_API_KEY":
+            if separator and name.strip() == key:
                 fields = shlex.split(value, comments=True)
                 if len(fields) == 1:
                     return fields[0].strip()
                 break
     except (OSError, UnicodeError, ValueError):
-        raise RuntimeError(".env의 GNEWS_API_KEY 설정을 읽을 수 없습니다.") from None
+        raise RuntimeError(f".env의 {key} 설정을 읽을 수 없습니다.") from None
     return ""
 
 
