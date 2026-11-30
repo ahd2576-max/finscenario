@@ -13,7 +13,6 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, StrictBool, StrictInt, model_validator
 
-from .issues import EDITION, EXAMPLES, IMPACT_GUIDE
 from .news_lessons import build_news_issue
 
 
@@ -22,8 +21,6 @@ DATABASE = Path(os.environ.get("FINSCENARIO_DB", BASE / "data" / "learning.sqlit
 FRONTEND = BASE.parent / "frontend" / "dist"
 NEWS_FILE = BASE / "data" / "news.json"
 COOKIE = "finscenario_learner"
-ISSUES = {issue["id"]: issue for issue in EDITION["issues"]}
-SEED_VOTES = (14, 21, 9)
 EvidenceType = Literal["공식 통계", "언론 보도", "전문가 의견", "경제적 인과관계", "논리적 추론", "개인 경험"]
 Scenario = Annotated[StrictInt, Field(ge=0, le=2)]
 Claim = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=140)]
@@ -71,17 +68,6 @@ class Opinion(BaseModel):
         return self
 
 
-def sample_post(issue_id):
-    scenario, claim, evidence, change = EXAMPLES[issue_id]
-    return {"id": f"sample-{issue_id}", "scenario": scenario, "claim": claim,
-            "evidence": evidence, "change": change, "type": "경제적 인과관계", "example": True}
-
-
-def issue_details(issue):
-    issue_id = issue["id"]
-    return {**issue, "impact": IMPACT_GUIDE[issue_id], "sample": sample_post(issue_id)}
-
-
 def read_news():
     try:
         edition = json.loads(NEWS_FILE.read_text(encoding="utf-8"))
@@ -102,15 +88,21 @@ def empty_activity():
 
 
 def view(activity, news_issues=()):
+    votes = {issue_id: vote for issue_id, vote in activity["votes"].items() if issue_id.startswith("news-")}
+    posts = {issue_id: entries for issue_id, entries in activity["posts"].items() if issue_id.startswith("news-")}
+    post_ids = {post["id"] for entries in posts.values() for post in entries}
     counts = {
-        issue_id: [seed + (activity["votes"].get(issue_id) == index)
-                   for index, seed in enumerate(SEED_VOTES)]
-        for issue_id in ISSUES
+        issue_id: [int(votes.get(issue_id) == index) for index in range(3)]
+        for issue_id in {issue["id"] for issue in news_issues} | votes.keys()
     }
-    for issue_id in {issue["id"] for issue in news_issues} | activity["votes"].keys():
-        if issue_id not in counts:
-            counts[issue_id] = [int(activity["votes"].get(issue_id) == index) for index in range(3)]
-    return {**activity, "counts": counts}
+    return {
+        **{field: [issue_id for issue_id in activity[field] if issue_id.startswith("news-")]
+           for field in ("saved", "read", "closed")},
+        "votes": votes,
+        "posts": posts,
+        "helpful": [post_id for post_id in activity["helpful"] if post_id in post_ids],
+        "counts": counts,
+    }
 
 
 def read_activity(connection, learner):
@@ -136,8 +128,6 @@ def require_learner(finscenario_learner: Annotated[str | None, Cookie(max_length
 
 
 def require_issue(issue_id: str):
-    if issue_id in ISSUES:
-        return issue_id
     if issue_id.startswith("news-"):
         with closing(sqlite3.connect(DATABASE)) as connection:
             if connection.execute("SELECT 1 FROM news_issues WHERE id = ?", (issue_id,)).fetchone():
@@ -153,8 +143,7 @@ def set_flag(items, value, active):
 
 
 def post_exists(activity, issue_id, post_id):
-    return ((issue_id in EXAMPLES and post_id == f"sample-{issue_id}")
-            or any(post["id"] == post_id for post in activity["posts"].get(issue_id, [])))
+    return any(post["id"] == post_id for post in activity["posts"].get(issue_id, []))
 
 
 @asynccontextmanager
@@ -203,15 +192,12 @@ def bootstrap(response: Response, finscenario_learner: Annotated[str | None, Coo
             (json.dumps(archived_ids),),
         )]
     response.headers["Cache-Control"] = "no-store"
-    return {"edition": {"date": EDITION["date"], "label": EDITION["label"]},
-            "issues": [*news_issues, *(issue_details(issue) for issue in ISSUES.values())],
+    return {"issues": news_issues,
             "archived_issues": archived_issues, "news": news, "activity": view(activity, news_issues)}
 
 
 @api.get("/issues/{issue_id}")
 def get_issue(issue_id: str, response: Response):
-    if issue_id in ISSUES:
-        return issue_details(ISSUES[issue_id])
     with closing(sqlite3.connect(DATABASE)) as connection:
         row = connection.execute("SELECT details FROM news_issues WHERE id = ?", (issue_id,)).fetchone()
     if row is None:
@@ -243,7 +229,7 @@ def vote(issue_id: IssueId, payload: Ballot, learner: Learner):
 @api.put("/issues/{issue_id}/closed")
 def set_closed(issue_id: IssueId, payload: Flag, learner: Learner):
     def change(activity):
-        if payload.active and issue_id.startswith("news-") and issue_id not in activity["votes"]:
+        if payload.active and issue_id not in activity["votes"]:
             raise HTTPException(409, "시나리오에 투표한 뒤 결과를 확정해 주세요.")
         set_flag(activity["closed"], issue_id, payload.active)
 

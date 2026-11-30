@@ -126,8 +126,8 @@ function NodeDetails({ node, issue, model }) {
       <Observations series={node.observations} />
       <p className="impact-note">예상과 실제의 방향이 달라도 시차와 다른 변수를 함께 살펴보세요. {model.branches[1].effect} 방향이 같아도 인과관계는 별도로 확인해야 합니다.</p>
       <div className="impact-sources"><a href={url} title={description} target="_blank" rel="noreferrer">{source} ↗</a>
-        {issue.id !== 'rates' && <a href="https://ecos.bok.or.kr/" target="_blank" rel="noreferrer">ECOS 경제통계 ↗</a>}
-        {issue.id !== 'chips' && <a href="https://dart.fss.or.kr/" target="_blank" rel="noreferrer">DART 기업공시 ↗</a>}
+        <a href="https://ecos.bok.or.kr/" target="_blank" rel="noreferrer">ECOS 경제통계 ↗</a>
+        <a href="https://dart.fss.or.kr/" target="_blank" rel="noreferrer">DART 기업공시 ↗</a>
       </div>
     </section>
   </aside>;
@@ -151,13 +151,13 @@ export function Impact({ issue, activity, busy, mutate, issueLink }) {
   }
   return <div className="impact-page">
     <section className="card impact-summary">
-      <div><p className="meta">{closed ? '투표 선정 시나리오' : issue.news_article_id ? '학습용 시나리오 분석' : '진행 중 · 시연 분석 미리보기'}</p>
+      <div><p className="meta">{closed ? '투표 선정 시나리오' : '학습용 시나리오 분석'}</p>
         <h2>{scenarioLabel(issue, winner)}</h2><p>{model.goal}</p>
         <div className="actions"><a className="button secondary" href={issueLink(issue.id, 'compare')}>전체 시나리오 비교</a>
           {closed && <button className="quiet" type="button" disabled={busy} onClick={async () => {
             const current = location.hash;
             if (await mutate(`/issues/${issue.id}/closed`, { active: false }) && location.hash === current) location.hash = issueLink(issue.id, 'debate');
-          }}>{issue.news_article_id ? '내 투표 다시 열기' : '시연 투표 다시 열기'}</button>}</div>
+          }}>내 투표 다시 열기</button>}</div>
       </div>
       <div><h3>투표 결과 <small>총 {total}표</small></h3>
         <ul className="impact-votes">{counts.map((count, index) => <li key={index}>

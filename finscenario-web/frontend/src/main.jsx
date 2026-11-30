@@ -6,7 +6,6 @@ import './style.css';
 
 const pages = { home: '홈', issues: '이슈 탐색', debates: '토론·투표', me: '내 학습' };
 const stages = { brief: '이슈 이해', compare: '시나리오 비교', debate: '토론·투표', impact: '파급효과·검증' };
-const images = { rates: 'seoul', chips: 'chips', trade: 'trade', housing: 'homes', power: 'power' };
 const issueLink = (id, stage = 'brief', choice) => `#/issue/${id}/${stage}${choice === undefined ? '' : `/${choice}`}`;
 
 async function request(path, method = 'GET', body, signal) {
@@ -41,7 +40,6 @@ function Save({ issue, activity, busy, mutate }) {
 function IssueList({ issues, stage = 'brief', ...actions }) {
   if (!issues.length) return <p className="empty">표시할 이슈가 없습니다.</p>;
   return <div className="grid">{issues.map(issue => <article className="card issue-card" key={issue.id}>
-    {images[issue.id] && <img src={`/images/${images[issue.id]}.webp`} alt="" loading="lazy" />}
     <div className="card-content">
       <p className="meta">{issue.category} · {issue.minutes}분 학습</p>
       <h3><a href={issueLink(issue.id, stage)}>{issue.title}</a></h3>
@@ -119,7 +117,7 @@ function ScenarioDetails({ scenario }) {
 
 function Compare({ issue }) {
   return <section><h2>어떤 선택을 하시겠습니까?</h2>
-    {issue.news_article_id && <p>기사에 기반한 학습용 가정입니다. 각 선택이 성립하는 조건과 위험을 비교해 보세요.</p>}
+    <p>기사에 기반한 학습용 가정입니다. 각 선택이 성립하는 조건과 위험을 비교해 보세요.</p>
     <div className="grid">{issue.scenarios.map((scenario, index) =>
     <article className="card scenario" key={scenario[0]}>
       <h3>{scenarioLabel(issue, index)}</h3><ScenarioDetails scenario={scenario} />
@@ -130,9 +128,9 @@ function Compare({ issue }) {
 function IssuePage({ issue, route, ...actions }) {
   const { stage, choice } = route;
   return <>
-    <section className="page-heading"><p className="meta">{issue.category} · {issue.minutes}분 학습 · {issue.news_article_id ? '뉴스 기반 학습' : '가상 학습 사례'}</p>
+    <section className="page-heading"><p className="meta">{issue.category} · {issue.minutes}분 학습 · 뉴스 기반 학습</p>
       <h1>{issue.title}</h1><p>{issue.summary}</p>
-      {issue.news_article_id && stage !== 'brief' && <Source issue={issue} />}
+      {stage !== 'brief' && <Source issue={issue} />}
       <Save issue={issue} {...actions} /></section>
     <nav className="stages" aria-label="학습 단계">{Object.entries(stages).map(([key, label]) =>
       <a href={issueLink(issue.id, key)} aria-current={stage === key ? 'page' : undefined} key={key}>{label}</a>)}</nav>
@@ -144,25 +142,19 @@ function IssuePage({ issue, route, ...actions }) {
   </>;
 }
 
-function Home({ data, ...actions }) {
-  const newsIssues = data.issues.filter(issue => issue.news_article_id);
-  const curated = data.issues.filter(issue => !issue.news_article_id);
+function Home({ data }) {
   const leadArticle = data.news.articles.find(article => article.category === '경제');
-  const featured = newsIssues.find(issue => issue.news_article_id === leadArticle?.id) ?? newsIssues[0] ?? curated[0];
-  const image = images[featured.id];
-  const edition = featured.news_article_id ? [data.news.news_date, '뉴스 기반 학습'].filter(Boolean).join(' · ') :
-    `${data.edition.date} · ${data.edition.label}`;
+  const featured = data.issues.find(issue => issue.news_article_id === leadArticle?.id) ?? data.issues[0];
+  const edition = [data.news.news_date, '뉴스 기반 학습'].filter(Boolean).join(' · ');
   return <><h1 className="home-title">오늘의 경제 이슈</h1>
-    <section className="hero" style={{ '--hero-image': image ? `url('/images/${image}.webp')` : 'none' }}>
+    {featured && <section className="hero">
       <div className="hero-content"><p className="meta">{edition}</p>
         <h2>{featured.title}</h2><p>{featured.challenge}</p>
         <a className="button light" href={issueLink(featured.id)}>대표 이슈 읽기</a>
         <a className="button on-dark" href={issueLink(featured.id, 'compare')}>시나리오 비교</a>
       </div>
-    </section>
-    <NewsFeed news={data.news} issues={newsIssues} />
-    <div className="section-heading"><h2>기존 학습 사례</h2><a href="#/issues">전체 이슈 보기</a></div>
-    <IssueList issues={curated} {...actions} />
+    </section>}
+    <NewsFeed news={data.news} issues={data.issues} />
   </>;
 }
 
@@ -309,7 +301,7 @@ function App() {
         setLoadError(''); setReload(value => value + 1);
       }}>다시 연결</button></div> : <p role="status">이슈를 불러오는 중입니다.</p>)}
       {notice && <p className={`notice ${notice.error ? 'error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.message}</p>}
-      {data && route.page === 'home' && <Home data={data} {...actions} />}
+      {data && route.page === 'home' && <Home data={data} />}
       {data && ['issues', 'debates'].includes(route.page) && <Browse key={route.page} issues={data.issues} page={route.page} {...actions} />}
       {data && route.page === 'me' && <Learning issues={[...data.issues, ...(data.archived_issues ?? [])]} {...actions} />}
       {data && issue && <IssuePage issue={issue} route={route} {...actions} />}

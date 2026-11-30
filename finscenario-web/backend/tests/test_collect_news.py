@@ -108,6 +108,7 @@ class NewsLessonTests(unittest.IsolatedAsyncioTestCase):
                     response = Response()
                     initial = web_api.bootstrap(response)
                     learner = response.headers["set-cookie"].split("=", 1)[1].split(";", 1)[0]
+                    self.assertEqual(len(initial["issues"]), 1)
                     issue = initial["issues"][0]
                     issue_id = issue["id"]
                     self.assertEqual(issue["news_article_id"], first["id"])
@@ -122,6 +123,14 @@ class NewsLessonTests(unittest.IsolatedAsyncioTestCase):
                         scenario=1, claim="지원 지역을 좁힙니다", evidence="지역별 임대료를 비교합니다",
                         type="논리적 추론",
                     ), learner)
+                    def add_legacy_activity(activity):
+                        activity["saved"].append("rates")
+                        activity["read"].append("chips")
+                        activity["votes"]["rates"] = 0
+                        activity["posts"]["chips"] = [{"id": "old-post"}]
+                        activity["helpful"].append("old-post")
+
+                    web_api.update_activity(learner, add_legacy_activity)
 
                     publish("관세 인상과 수입 단가 변동", "https://example.org/trade", 29)
                     latest = web_api.bootstrap(Response(), learner)
@@ -135,7 +144,15 @@ class NewsLessonTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(latest["activity"]["posts"][issue_id]), 1)
                     self.assertEqual(web_api.get_issue(issue_id, Response()), issue)
                     self.assertEqual(web_api.require_issue(issue_id), issue_id)
-                    self.assertTrue(web_api.get_issue("rates", Response())["sample"]["example"])
+                    self.assertEqual(latest["activity"]["saved"], [issue_id])
+                    self.assertEqual(latest["activity"]["read"], [])
+                    self.assertEqual(latest["activity"]["votes"], {issue_id: 1})
+                    self.assertEqual(set(latest["activity"]["posts"]), {issue_id})
+                    self.assertEqual(latest["activity"]["helpful"], [])
+                    for old_id in ("rates", "chips"):
+                        with self.assertRaises(HTTPException) as removed:
+                            web_api.get_issue(old_id, Response())
+                        self.assertEqual(removed.exception.status_code, 404)
                     with self.assertRaises(HTTPException) as raised:
                         web_api.set_closed(new_issue["id"], web_api.Flag(active=True), learner)
                     self.assertEqual(raised.exception.status_code, 409)
