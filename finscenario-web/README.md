@@ -22,12 +22,9 @@ Node.js 22.12 이상이 필요합니다. 화면은 `http://127.0.0.1:8000/`에�
 
 ## Ask me
 
-챗봇은 로컬 llama.cpp 서버와 Qwen3 모델을 사용합니다. 해당 프로젝트의 저장소 루트를 기준으로 아래 위치에 준비하면 첫 질문에 FastAPI가 모델을 실행합니다.
+Ask me는 OpenAI Responses API를 사용합니다. Git 저장소 루트의 `.env`에 `OPENAI_API_KEY`를 설정한 뒤 위의 로컬 실행 명령을 사용하세요. 기본 모델은 `gpt-4.1-mini`이며 `.env`의 `FINSCENARIO_CHAT_MODEL`로 바꿀 수 있습니다.
 
-- [llama.cpp Windows CPU 릴리스](https://github.com/ggml-org/llama.cpp/releases)에서 받은 압축을 `.local-tools/reader-runtime/`에 풉니다.
-- [Qwen3-4B Q4_K_M 모델](https://huggingface.co/Qwen/Qwen3-4B-GGUF) 파일을 `.local-tools/reader-model/qwen3-4b.gguf`에 둡니다. 가벼운 모델이 필요하면 [Qwen3-1.7B Q4_K_M 모델](https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF)을 같은 폴더의 `qwen3-1.7b.gguf`로 사용할 수 있습니다.
-
-질문과 답변은 페이지를 열어 둔 동안 유지되며 모델 호출에는 인터넷 연결이나 외부 API 키가 필요하지 않습니다.
+질문할 때 기사 내용 일부와 최근 질문·답변 최대 6쌍이 OpenAI로 전송되며, API 사용량에 따라 요금이 발생할 수 있습니다. 화면의 질문과 답변은 페이지를 열어 둔 동안 유지됩니다.
 
 ## 뉴스 갱신
 

@@ -4,8 +4,10 @@ import shlex
 
 def setting(name, env_files=()):
     value = os.environ.get(name, "").strip()
-    if value:
-        return value
+    return value or file_setting(name, env_files)
+
+
+def file_setting(name, env_files):
     for path in env_files:
         try:
             lines = path.read_text(encoding="utf-8-sig").splitlines()

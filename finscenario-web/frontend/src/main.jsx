@@ -152,7 +152,7 @@ function Chat({ id, selection, useSelection, draftSelection, clearSelection, inp
     try {
       const result = await request(`/articles/${id}/chat`, {
         method: 'POST', signal: current.signal,
-        body: { question: text, selection: quoted, pasted_text: pastedText, history: history.slice(-6).map(({ role, content, selection: quote }) => ({
+        body: { question: text, selection: quoted, pasted_text: pastedText, history: history.slice(-12).map(({ role, content, selection: quote }) => ({
           role, content: (quote ? `${content}\n선택한 문장: ${quote}` : content).slice(0, 1600),
         })) },
       });

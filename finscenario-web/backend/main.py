@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 
-from .reader_ai import LocalReader, ReaderBusy
+from .reader_ai import OpenAIReader, ReaderBusy
 from .reading_report import make_report
 
 
@@ -24,7 +24,7 @@ COOKIE = "finscenario_learner"
 ARTICLE_ID = re.compile(r"[0-9a-f]{24}")
 LEGACY_ISSUE = re.compile(r"news-([0-9a-f]{24})-[0-9a-f]{12}")
 ReaderText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
-reader = LocalReader()
+reader = OpenAIReader()
 
 
 class ChatMessage(BaseModel):
@@ -35,7 +35,7 @@ class ChatMessage(BaseModel):
 class ReaderQuestion(BaseModel):
     question: ReaderText
     selection: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
-    history: list[ChatMessage] = Field(default_factory=list, max_length=6)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
     pasted_text: Annotated[str, StringConstraints(strip_whitespace=True, max_length=64000)] = ""
 
 
@@ -147,10 +147,7 @@ async def lifespan(app):
         connection.execute("CREATE TABLE IF NOT EXISTS learners (id TEXT PRIMARY KEY, activity TEXT NOT NULL)")
         connection.execute("CREATE TABLE IF NOT EXISTS news_articles (id TEXT PRIMARY KEY, details TEXT NOT NULL)")
         migrate_legacy_articles(connection)
-    try:
-        yield
-    finally:
-        reader.stop()
+    yield
 
 
 app = FastAPI(title="FINSCENARIO API", lifespan=lifespan)
